@@ -1,11 +1,13 @@
 #!/bin/bash
-# One-time setup (safe to re-run) for the pi5 NAS web interface. Run with:  sudo bash setup.sh
+# One-time setup (safe to re-run) for the Raspberry Pi NAS web interface. Run with:  sudo bash setup.sh
 #   --no-update   skip the full system update
 set -euo pipefail
 [ "$(id -u)" -eq 0 ] || { echo "Run with sudo: sudo bash $0"; exit 1; }
 
 APP_DIR="$(cd "$(dirname "$0")" && pwd)"
-APP_USER="${SUDO_USER:-ooean}"
+APP_USER="${NAS_USER:-${SUDO_USER:-}}"
+[ -n "$APP_USER" ] && [ "$APP_USER" != root ] && id "$APP_USER" >/dev/null 2>&1 || {
+  echo "Run this with sudo from your normal user account (or set NAS_USER=<user>)."; exit 1; }
 PORT=80
 USB=/srv/usb
 SMB_CONF=/etc/samba/smb.conf
@@ -20,7 +22,31 @@ fi
 
 echo "==> Installing dependencies"
 export DEBIAN_FRONTEND=noninteractive
-apt-get install -y python3-psutil python3-pil python3-cryptography rsync smartmontools fail2ban python3-systemd unattended-upgrades ffmpeg
+apt-get install -y python3-psutil python3-pil python3-cryptography rsync smartmontools fail2ban python3-systemd unattended-upgrades ffmpeg samba
+
+echo "==> NAS folders and Samba shares"
+# /srv/nas is the main share. /srv/usb is where a USB drive gets mounted (optional).
+for d in /srv/nas "$USB"; do
+  [ -d "$d" ] || { mkdir -p "$d"; echo "   made $d"; }
+done
+if ! mountpoint -q /srv/nas && [ "$(stat -c %U /srv/nas)" != "$APP_USER" ]; then
+  chown "$APP_USER:$APP_USER" /srv/nas; chmod 2775 /srv/nas
+fi
+add_share() {  # name path  (only if no share has this path yet)
+  grep -qE "^[[:space:]]*path[[:space:]]*=[[:space:]]*$2/?[[:space:]]*$" "$SMB_CONF" && return
+  grep -qi "^\[$1\]" "$SMB_CONF" && return
+  [ -f "$SMB_CONF.before-nas-web" ] || cp -p "$SMB_CONF" "$SMB_CONF.before-nas-web"
+  printf '\n[%s]\n   path = %s\n   valid users = %s\n   read only = no\n   create mask = 0664\n   directory mask = 2775\n' \
+    "$1" "$2" "$APP_USER" >> "$SMB_CONF"
+  echo "   added Samba share [$1] -> $2"
+}
+add_share nas /srv/nas
+mountpoint -q "$USB" && add_share usb "$USB"
+systemctl enable --now smbd >/dev/null 2>&1 || true
+if ! pdbedit -L 2>/dev/null | cut -d: -f1 | grep -qx "$APP_USER"; then
+  echo "   Choose a Samba password for $APP_USER (used to open the shares from other computers):"
+  smbpasswd -a "$APP_USER" || echo "   skipped; run later: sudo smbpasswd -a $APP_USER"
+fi
 
 echo "==> Installing privileged helper"
 install -o root -g root -m 0755 "$APP_DIR/nas-web-helper" /usr/local/sbin/nas-web-helper
@@ -178,6 +204,7 @@ blocks = {
         "   usershare allow guests = no",
     ],
     "pi5": common,
+    "nas": common,
     "sd": common + [
         "   # refuse connections while the SD card is out",
         "   root preexec = /usr/local/sbin/nas-web-helper samba-sd-check",

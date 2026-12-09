@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """pi5 NAS web interface: file browser for the Samba shares + admin dashboard.
 
-Standard library + psutil only. Runs as the share owner (ooean) so files it
+Standard library + psutil only. Runs as the share owner so files it
 writes look the same as files written over Samba. This file is the HTTP side
 (routing, sign-in, file endpoints). The rest:
   core     settings, users, sessions, activity log, share paths

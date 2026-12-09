@@ -6,6 +6,8 @@ DEV=/dev/mmcblk0
 MNT=/srv/sd
 SMB_CONF=/etc/samba/smb.conf
 [ "$(id -u)" = 0 ] || { echo "Run with sudo."; exit 1; }
+APP_USER="${NAS_USER:-${SUDO_USER:-}}"
+[ -n "$APP_USER" ] && [ "$APP_USER" != root ] || { echo "Run with sudo from your normal user (or set NAS_USER=<user>)."; exit 1; }
 
 # --- make sure this really is the SD card and not the system disk
 [ -b "$DEV" ] || { echo "$DEV not found. Is the card in?"; exit 1; }
@@ -46,17 +48,17 @@ systemctl daemon-reload
 mount "$MNT"
 sleep 1
 mountpoint -q "$MNT" || { echo "Mounting $MNT didn't stick (fstab: UUID=$UUID). Stopping."; exit 1; }
-chown ooean:ooean "$MNT"; chmod 2775 "$MNT"
+chown "$APP_USER:$APP_USER" "$MNT"; chmod 2775 "$MNT"
 rmdir "$MNT/lost+found" 2>/dev/null || true
 
 echo "==> Samba share [sd]"
 if ! grep -qi '^\[sd\]' "$SMB_CONF"; then
   cp -p "$SMB_CONF" "$SMB_CONF.bak"
-  cat >> "$SMB_CONF" <<'SMB'
+  cat >> "$SMB_CONF" <<SMB
 
 [sd]
    path = /srv/sd
-   valid users = ooean
+   valid users = $APP_USER
    read only = no
    # >>> nas-web (managed by setup.sh)
    vfs objects = catia fruit streams_xattr recycle
@@ -65,7 +67,7 @@ if ! grep -qi '^\[sd\]' "$SMB_CONF"; then
    recycle:versions = yes
    recycle:touch = yes
    recycle:directory_mode = 0775
-   recycle:exclude = *.tmp,~$*,.~lock*,.upload-*.part
+   recycle:exclude = *.tmp,~\$*,.~lock*,.upload-*.part
    recycle:exclude_dir = .trash
    hide files = /.trash/
    # refuse connections while the SD card is out

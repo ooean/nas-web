@@ -1,6 +1,6 @@
 #!/bin/bash
 # Privileged actions for the pi5 NAS web dashboard.
-# Installed root-owned at /usr/local/sbin/nas-web-helper; the web app (user ooean)
+# Installed root-owned at /usr/local/sbin/nas-web-helper; the web app (the NAS user)
 # may run it via sudo without a password, and only with the fixed actions below.
 set -uo pipefail
 export DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8

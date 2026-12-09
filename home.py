@@ -131,7 +131,7 @@ def set_vault_signups(on):
 
 
 def tailnet_host():
-    """This Pi's name on the tailnet, e.g. pi5.hyrax-alnair.ts.net."""
+    """This Pi's name on the tailnet, e.g. pi5.example-tailnet.ts.net."""
     def get():
         try:
             st = json.loads(subprocess.run(["tailscale", "status", "--self", "--peers=false", "--json"], capture_output=True,
