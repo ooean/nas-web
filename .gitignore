@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+.backup-*/
+.icon-backup-*/
+.mtime-restore-undo.json
+*.bak

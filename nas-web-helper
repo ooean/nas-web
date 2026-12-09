@@ -1,0 +1,151 @@
+#!/bin/bash
+# Privileged actions for the pi5 NAS web dashboard.
+# Installed root-owned at /usr/local/sbin/nas-web-helper; the web app (user ooean)
+# may run it via sudo without a password, and only with the fixed actions below.
+set -uo pipefail
+export DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8
+USB=/srv/usb
+SD=/srv/sd
+
+case "${1:-}" in
+  check)
+    exit 0 ;;
+  version)
+    echo 4 ;;
+  update)
+    echo "==> apt-get update"
+    apt-get update || exit 1
+    echo
+    echo "==> apt-get full-upgrade"
+    apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold full-upgrade || exit 1
+    echo
+    echo "==> apt-get autoremove"
+    apt-get -y autoremove --purge
+    echo
+    [ -f /var/run/reboot-required ] && echo "A reboot is required to finish the update."
+    echo "Done." ;;
+  restart-smb)
+    systemctl restart smbd nmbd && systemctl --no-pager --lines=0 status smbd nmbd | grep -E '●|Active' ;;
+  mount-usb)
+    if mountpoint -q "$USB"; then echo "$USB is already mounted."; exit 0; fi
+    mount "$USB" && echo "Mounted $USB." && df -h "$USB" ;;
+  eject-usb)
+    if ! mountpoint -q "$USB"; then echo "$USB is not mounted."; exit 0; fi
+    src=$(findmnt -no SOURCE "$USB")
+    disk=$(lsblk -no PKNAME "$src" 2>/dev/null | head -1)
+    echo "==> Flushing writes to $src"
+    sync
+    if ! umount "$USB"; then
+      echo
+      echo "The drive is busy. These programs are using it:"
+      fuser -vm "$USB" 2>&1 | sed 's/^/  /'
+      echo
+      echo "Close them (a Samba client copying files, an open terminal in $USB, …) and try again."
+      exit 1
+    fi
+    echo "Unmounted $USB."
+    if [ -n "$disk" ] && [ -w "/sys/block/$disk/device/delete" ]; then
+      sync
+      echo 1 > "/sys/block/$disk/device/delete" && echo "Powered off /dev/$disk."
+    fi
+    echo "It is now safe to unplug the USB drive." ;;
+  mount-sd)
+    if mountpoint -q "$SD"; then echo "$SD is already mounted."; exit 0; fi
+    mount "$SD" && echo "Mounted $SD." && df -h "$SD" ;;
+  eject-sd)
+    if ! mountpoint -q "$SD"; then echo "$SD is not mounted. It's safe to remove the SD card."; exit 0; fi
+    echo "==> Flushing writes to $(findmnt -no SOURCE "$SD")"
+    sync
+    if ! umount "$SD"; then
+      echo
+      echo "The card is busy. These programs are using it:"
+      fuser -vm "$SD" 2>&1 | sed 's/^/  /'
+      echo
+      echo "Close them (a Samba client copying files, an open terminal in $SD, …) and try again."
+      exit 1
+    fi
+    echo "Unmounted $SD."
+    echo "It is now safe to remove the SD card. Put it back in and it mounts by itself." ;;
+  samba-sd-check)
+    # smb.conf "root preexec" for [sd]: refuse connections while the card is out
+    mountpoint -q "$SD" ;;
+  smart)
+    # One JSON document per line, one line per drive.
+    if ! command -v smartctl >/dev/null; then echo '{"error":"smartmontools is not installed"}'; exit 0; fi
+    for d in /dev/nvme[0-9] /dev/sd[a-z]; do
+      [ -e "$d" ] || continue
+      smartctl -j -a "$d" 2>/dev/null | tr -d '\n'
+      echo
+    done ;;
+  security-status)
+    if command -v fail2ban-client >/dev/null && systemctl is-active -q fail2ban; then
+      out=$(fail2ban-client status sshd 2>/dev/null)
+      echo "f2b_current=$(echo "$out" | awk -F: '/Currently banned/ {gsub(/[ \t]/,"",$2); print $2}')"
+      echo "f2b_total=$(echo "$out" | awk -F: '/Total banned/ {gsub(/[ \t]/,"",$2); print $2}')"
+      echo "f2b_ips=$(echo "$out" | awk -F: '/Banned IP list/ {sub(/^[ \t]+/,"",$2); print $2}')"
+    fi
+    log=/var/log/unattended-upgrades/unattended-upgrades.log
+    [ -f "$log" ] && echo "uu_last=$(grep -E 'INFO (All upgrades installed|No packages found|Packages that will be upgraded)' "$log" | tail -1)"
+    exit 0 ;;
+  samba-usb-check)
+    # smb.conf "root preexec" for [usb]: refuse connections while the drive is missing,
+    # so nothing gets written into the empty mount point on the NVMe.
+    mountpoint -q "$USB" ;;
+  shutdown)
+    echo "Shutting down in 3 seconds… Press the Pi's power button (or unplug and replug it) to start it again."
+    ( sleep 3; systemctl poweroff ) >/dev/null 2>&1 &
+    ;;
+  eeprom-update)
+    echo "==> rpi-eeprom-update -a"
+    rpi-eeprom-update -a || exit 1
+    echo
+    echo "Reboot the Pi to finish installing the bootloader update." ;;
+  service)
+    # service VERB NAME - only these units, and only (re)start: they're all meant to be always on
+    verb="${2:-}"; svc="${3:-}"
+    case "$svc" in smbd|nmbd|ssh|tailscaled|fail2ban|cron|unattended-upgrades|nas-web|NetworkManager) ;; *) echo "unknown service" >&2; exit 2 ;; esac
+    case "$verb" in start|restart) ;; *) echo "unknown verb" >&2; exit 2 ;; esac
+    if [ "$svc" = nas-web ] || [ "$svc" = NetworkManager ]; then
+      # this request (or its network) goes away with the service: answer first, act a moment later
+      setsid bash -c "sleep 1; systemctl $verb $svc" >/dev/null 2>&1 < /dev/null &
+      echo "$verb $svc scheduled"; exit 0
+    fi
+    systemctl "$verb" "$svc" ;;
+  set-hostname)
+    name="${2:-}"
+    [[ "$name" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]] || { echo "invalid hostname" >&2; exit 2; }
+    old=$(hostname)
+    hostnamectl set-hostname "$name" || exit 1
+    if grep -q '^127\.0\.1\.1' /etc/hosts; then sed -i "s/^127\.0\.1\.1.*/127.0.1.1\t$name/" /etc/hosts
+    else printf '127.0.1.1\t%s\n' "$name" >> /etc/hosts; fi
+    systemctl try-restart nmbd avahi-daemon 2>/dev/null
+    echo "Hostname changed from $old to $name." ;;
+  set-timezone)
+    tz="${2:-}"
+    [[ "$tz" =~ ^[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+)*$ ]] && timedatectl list-timezones | grep -qxF "$tz" || { echo "unknown timezone" >&2; exit 2; }
+    timedatectl set-timezone "$tz" ;;
+  auto-updates)
+    case "${2:-}" in on) v=1 ;; off) v=0 ;; *) echo "on|off" >&2; exit 2 ;; esac
+    printf '// pi5 NAS: install security updates daily (other updates wait for the dashboard)\nAPT::Periodic::Update-Package-Lists "%s";\nAPT::Periodic::Unattended-Upgrade "%s";\n' "$v" "$v" \
+      > /etc/apt/apt.conf.d/20auto-upgrades ;;
+  led)
+    # led ACT on|off - the green status light (not persistent; the dashboard re-applies it at boot)
+    [ "${2:-}" = ACT ] || { echo "unknown led" >&2; exit 2; }
+    case "${3:-}" in
+      on)  echo mmc0 > /sys/class/leds/ACT/trigger ;;
+      off) echo none > /sys/class/leds/ACT/trigger && echo 0 > /sys/class/leds/ACT/brightness ;;
+      *) echo "on|off" >&2; exit 2 ;;
+    esac ;;
+  kill)
+    sig="${2:-}"; pid="${3:-}"
+    case "$sig" in TERM|KILL) ;; *) echo "TERM|KILL" >&2; exit 2 ;; esac
+    [[ "$pid" =~ ^[0-9]+$ ]] && [ "$pid" -gt 1 ] || { echo "bad pid" >&2; exit 2; }
+    kill "-$sig" "$pid" ;;
+  reboot)
+    echo "Rebooting in 3 seconds…"
+    ( sleep 3; systemctl reboot ) >/dev/null 2>&1 &
+    ;;
+  *)
+    echo "usage: $0 {check|version|update|restart-smb|mount-usb|eject-usb|mount-sd|eject-sd|samba-sd-check|smart|security-status|samba-usb-check|reboot|shutdown|eeprom-update|service|set-hostname|set-timezone|auto-updates|led|kill}" >&2
+    exit 2 ;;
+esac
