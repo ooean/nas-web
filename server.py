@@ -28,6 +28,7 @@ from clip import *  # noqa: F401,F403
 from reading import *  # noqa: F401,F403
 from downloads import *  # noqa: F401,F403
 from home import *  # noqa: F401,F403
+from proxy import *  # noqa: F401,F403
 
 
 
@@ -62,7 +63,7 @@ USER_ENDPOINTS = {
 
 
 class Handler(DavHandler, BackupHandler, PiHandler, LinksHandler, ImportsHandler, ArchiveHandler, SummaryHandler, DropHandler,
-              NetworkHandler, WatchHandler, ClipHandler, ReadingHandler, DownloadsHandler, HomeHandler,
+              NetworkHandler, WatchHandler, ClipHandler, ReadingHandler, DownloadsHandler, HomeHandler, ProxyHandler,
               http.server.BaseHTTPRequestHandler):
     server_version = "pi5-nas"
     protocol_version = "HTTP/1.1"
@@ -265,7 +266,7 @@ class Handler(DavHandler, BackupHandler, PiHandler, LinksHandler, ImportsHandler
     def _dav_only(self):
         self.route(self.command)
 
-    do_PUT = do_DELETE = do_OPTIONS = do_PROPFIND = do_PROPPATCH = do_MKCOL = do_COPY = do_MOVE = do_LOCK = do_UNLOCK = _dav_only
+    do_PUT = do_DELETE = do_PATCH = do_OPTIONS = do_PROPFIND = do_PROPPATCH = do_MKCOL = do_COPY = do_MOVE = do_LOCK = do_UNLOCK = _dav_only
 
     def route(self, method):
         # Track how much of the request body handlers actually read. Any unread
@@ -287,6 +288,9 @@ class Handler(DavHandler, BackupHandler, PiHandler, LinksHandler, ImportsHandler
 
     def _route(self, method):
         path = urllib.parse.urlparse(self.path).path
+        px = proxy_match(path)
+        if px:   # an app under a path (proxy.py): /map, /music
+            return self.proxy(*px)
         if path == "/dav" or path.startswith("/dav/"):
             return self.dav(self.command)
         is_drop = path.startswith("/drop/")
@@ -334,8 +338,9 @@ class Handler(DavHandler, BackupHandler, PiHandler, LinksHandler, ImportsHandler
                 return self.err(404, "not found")
             if name.startswith("admin_") and not self.is_admin:
                 return self.err(403, "admin only")
-            # admin_action checks inside, so everyday USB/SD mount & eject stay a single tap
-            if method == "POST" and name.startswith("admin_") and name != "admin_action" and not self.admin_change_ok():
+            # admin_action checks inside, so everyday USB/SD mount & eject stay a single tap; the Minecraft
+            # console has its own once-per-session passkey unlock (home.py)
+            if method == "POST" and name.startswith("admin_") and name not in ("admin_action", "admin_mc_console") and not self.admin_change_ok():
                 return
             return fn()
         except BadPath as e:

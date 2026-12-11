@@ -290,7 +290,7 @@ def app_urls(app):
         out["address"] = host or ""
         out["lan_address"] = info[2] if info else ""
     if a.get("map_port") and host and os.path.isdir(os.path.join(APPS_ROOT, app, "data", "plugins", "BlueMap")):
-        out["map"] = f"https://{host}:{a['map_port']}"   # BlueMap's web map (tailscale serve -> 127.0.0.1:8100)
+        out["map"] = f"https://{host}/map/"   # BlueMap's web map, through proxy.py (also still on :{map_port})
     return out
 
 
@@ -589,7 +589,31 @@ class HomeHandler:
             return self.err(403, "not for guests")
         self.send_json(home_data(self.user, self.is_admin))
 
+    # The Minecraft console is unlocked once per sign-in session with a passkey; after that it stays
+    # open (no more prompts) until the session ends: sign-out, expiry, or "sign out everywhere".
+    def mc_console_ok(self):
+        if self.sess and self.sess.get("mc_console"):
+            return True
+        self.send_json({"error": "unlock the console with your passkey", "mc_locked": True}, 403)
+        return False
+
+    def post_admin_mc_unlock(self):
+        if self.sess and self.sess.get("mc_console"):
+            return self.send_json({"ok": True})
+        if not self.has_passkeys():
+            return self.err(403, "The console needs a passkey. Add one in Settings → Passkeys (on the https address) first.")
+        if not self.https:
+            return self.err(403, "Passkeys only work on the secure https address. Open the NAS that way to unlock the console.")
+        if not (self.sess and time.time() - self.sess.get("pk", 0) < ONCE_TTL):
+            return self.send_json({"error": "confirm with a passkey to unlock the console", "reauth": True, "passkey": True, "password": False}, 403)
+        self.sess["mc_console"] = time.time()
+        save_sessions()
+        log(self.user, self.ip, "minecraft-console-unlock")
+        self.send_json({"ok": True})
+
     def get_admin_mc_console(self):
+        if not self.mc_console_ok():
+            return
         c = containers().get("minecraft") or {}
         try:
             lines = mc_log(int(self.query().get("tail", 300)) if self.query().get("tail", "").isdigit() else 300)
@@ -597,14 +621,32 @@ class HomeHandler:
             return self.err(500, str(e))
         self.send_json({"state": c.get("state") or "missing", "lines": lines, "now": time.time()})
 
+    def post_admin_mc_console(self):
+        """A console command. Exempt from the every-10-minutes admin passkey check: the unlock above covers it."""
+        if not self.mc_console_ok():
+            return
+        cmd = str(self.read_json().get("cmd") or "").strip().lstrip("/").strip()
+        if not cmd or len(cmd) > 256 or any(c in cmd for c in "\r\n\x00"):
+            return self.err(400, "type one command, up to 256 characters")
+        t = time.time()
+        try:
+            reply = ANSI_RE.sub("", rcon(cmd))
+        except (RuntimeError, subprocess.SubprocessError, OSError) as e:
+            return self.err(500, str(e))
+        log(self.user, self.ip, "minecraft-console", cmd[:120])
+        _CACHE.pop("mc", None)
+        self.send_json({"t": t, "cmd": cmd, "reply": reply})
+
     def get_admin_mc_complete(self):
+        if not self.mc_console_ok():
+            return
         try:
             self.send_json(mc_complete(self.query().get("line", "")[:300]))
         except (RuntimeError, subprocess.SubprocessError, OSError) as e:
             self.err(500, str(e))
 
     def get_admin_apps(self):
-        self.send_json(apps_status(detail=True))
+        self.send_json({**apps_status(detail=True), "mc_unlocked": bool(self.sess and self.sess.get("mc_console"))})
 
     def post_admin_apps(self):
         d = self.read_json()
@@ -645,15 +687,6 @@ class HomeHandler:
                 log(self.user, self.ip, "minecraft-whitelist", f"{op[10:]} {name}")
                 if "not exist" in msg.lower() or "couldn't" in msg.lower():
                     return self.err(400, msg)
-            elif op == "console" and app == "minecraft":
-                cmd = str(d.get("cmd") or "").strip().lstrip("/").strip()
-                if not cmd or len(cmd) > 256 or any(c in cmd for c in "\r\n\x00"):
-                    return self.err(400, "type one command, up to 256 characters")
-                t = time.time()
-                reply = ANSI_RE.sub("", rcon(cmd))
-                log(self.user, self.ip, "minecraft-console", cmd[:120])
-                _CACHE.pop("mc", None)
-                return self.send_json({"t": t, "cmd": cmd, "reply": reply})
             elif op == "op" and app == "minecraft":
                 name = str(d.get("name") or "").strip()
                 if not re.fullmatch(r"\w{3,16}", name):

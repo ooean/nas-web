@@ -315,7 +315,7 @@ function internetTab(d) {
 
 // ------------------------------------------------------------ Apps
 let appsData = null;
-async function loadApps() { try { appsData = await api("admin/apps"); } catch (e) { appsData = appsData || { error: e.message }; } rerender("apps"); }
+async function loadApps() { try { appsData = await api("admin/apps"); if (appsData.mc_unlocked != null) mcCon.unlocked = appsData.mc_unlocked; } catch (e) { appsData = appsData || { error: e.message }; } rerender("apps"); }
 async function appOp(body, msg) { const r = await act(() => api("admin/apps", { json: body }), msg); if (r) { appsData = r; render(); } return r; }
 function appsView() {
   const d = appsData;
@@ -425,7 +425,10 @@ function mcLineCls(x) { return /\b(ERROR|SEVERE)\b/.test(x) ? "e" : /\bWARN\b/.t
 async function mcPoll() {
   if (!mcCon.open) return;
   try { const r = await apiOnce("admin/mc-console?tail=400"); mcCon.lines = r.lines; mcCon.state = r.state; }
-  catch (e) { mcCon.lines = [[Date.now() / 1000, "Couldn't read the log: " + e.message]]; }
+  catch (e) {
+    if (e.data?.mc_locked) { mcCon.unlocked = false; mcToggle(false); toast("The console locked (signed in again?). Unlock it with your passkey."); return; }
+    mcCon.lines = [[Date.now() / 1000, "Couldn't read the log: " + e.message]];
+  }
   mcPaint();
 }
 // Tab completion: suggestions come from the server (the commands' usage + player names)
@@ -483,13 +486,22 @@ async function mcSend(cmd) {
   mcCon.mine.push({ t, x: "> " + cmd, cls: "me" });
   mcPaint();
   try {
-    const r = await api("admin/apps", { json: { op: "console", app: "minecraft", cmd } });
+    const r = await apiOnce("admin/mc-console", { json: { cmd } });
     const reply = (r.reply || "").trim();
     mcCon.mine.push({ t: t + 0.001, x: reply || "(done, no reply)", cls: reply ? "re" : "re muted" });
   } catch (e) { mcCon.mine.push({ t: t + 0.001, x: e.message, cls: "e" }); }
   mcCon.mine = mcCon.mine.slice(-200); mcCon.busy = false;
   mcPaint(); mcCon.inp.focus();
   setTimeout(mcPoll, 600);
+}
+// Unlocking takes a passkey once; the server then keeps the console open for the rest of this sign-in session.
+async function mcOpen() {
+  if (!mcCon.unlocked) {
+    try { await api("admin/mc-unlock", { json: {} }); }
+    catch (e) { if (e.message !== "Cancelled") toast(e.message); return; }
+    mcCon.unlocked = true;
+  }
+  mcToggle(true);
 }
 function mcToggle(on) {
   mcCon.open = on;
@@ -499,7 +511,8 @@ function mcToggle(on) {
 }
 function mcConsoleBlock(a) {
   if (a.state !== "running") return mcCon.open ? (mcToggle(false), null) : null;
-  if (!mcCon.open) return h("div", {}, h("button", { class: "btn", onclick: () => mcToggle(true) }, icon("term"), "Open console"));
+  if (!mcCon.open) return h("div", {}, h("div", { class: "hm-row" }, h("button", { class: "btn", onclick: mcOpen }, icon(mcCon.unlocked ? "term" : "lock"), mcCon.unlocked ? "Open console" : "Unlock console"),
+    mcCon.unlocked ? null : h("span", { class: "small muted" }, "Needs your passkey once; it stays unlocked until you sign out.")));
   const el = mcConEl(), focused = document.activeElement === mcCon.inp;
   if (!toolTimers.mccon) every("mccon", 2000, mcPoll);   // came back to the page with it open
   requestAnimationFrame(() => { if (mcCon.stick) mcCon.log.scrollTop = mcCon.log.scrollHeight; else mcCon.log.scrollTop = mcCon.top; if (focused) mcCon.inp.focus(); });
