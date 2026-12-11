@@ -1877,7 +1877,7 @@ if __name__ == "__main__":
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
     for fn in (backup_scheduler, offsite_scheduler, alert_loop, janitor, stream_governor, import_loop, cold_loop, summary_loop,
-               scan_loop, health_loop, speed_loop, watch_loop, read_resume, dl_loop, apps_loop):
+               scan_loop, health_loop, speed_loop, watch_loop, read_resume, dl_loop, apps_loop, keeper_loop):
         threading.Thread(target=fn, daemon=True, name=fn.__name__).start()
     # streaming copies for videos on the NAS share (the USB archive is left alone)
     threading.Thread(target=apply_pi_settings_at_boot, daemon=True, name="pi-settings").start()

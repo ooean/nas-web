@@ -143,3 +143,19 @@ html.phone .hm-reader { height: calc(100dvh - var(--tbh, 64px) - 16px); }
 
 textarea.input { font: inherit; font-size: 14px; height: auto; padding: 10px 12px; line-height: 1.45; resize: vertical; }
 .hm-foot > .hm-row:last-child { margin-left: auto; }
+
+/* Minecraft console */
+.mc-con { display: grid; gap: 8px; }
+.mc-con .mc-log { margin: 0; height: 340px; max-height: 55vh; font-size: 12px; }
+.mc-log > div { min-height: 1.5em; }
+.mc-log .e { color: #ff8a80; } .mc-log .w { color: #ffd479; } .mc-log .j { color: #8fd6a0; } .mc-log .c { color: #9ccbff; }
+.mc-log .me { color: #fff; font-weight: 600; margin-top: 4px; } .mc-log .re { color: #c8b6ff; } .mc-log .muted { opacity: .6; }
+.mc-prompt { font: 600 14px var(--mono); color: var(--text-3); }
+.mc-cmd { flex: 1; min-width: 0; font-family: var(--mono); }
+.mc-log, .mc-log * { -webkit-user-select: text; user-select: text; -webkit-touch-callout: default; cursor: text; }
+.mc-sug { display: grid; gap: 4px; min-height: 0; }
+.mc-sug:empty { display: none; }
+.mc-hint { font: 12px/1.4 var(--mono); color: var(--text-3); overflow-wrap: anywhere; }
+.mc-chips { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
+.mc-chip { font: 12px/1 var(--mono); padding: 5px 8px; border-radius: 6px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text); cursor: pointer; }
+.mc-chip:hover, .mc-chip.on { background: var(--accent-soft); border-color: var(--accent); }

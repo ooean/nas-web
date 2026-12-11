@@ -18,7 +18,7 @@ APP_BACKUP_DIR = "Backups/Apps"   # inside the NAS share
 APPS = {
     "vaultwarden": {"name": "Passwords", "what": "Vaultwarden · works with the Bitwarden apps", "port": 5443, "icon": "lock"},
     "homeassistant": {"name": "Home Assistant", "what": "Smart-home hub", "port": 9443, "lan_port": 8123, "icon": "home"},
-    "minecraft": {"name": "Minecraft", "what": "Java edition server (Paper)", "game_port": 25565, "icon": "cube"},
+    "minecraft": {"name": "Minecraft", "what": "Java edition server (Paper)", "game_port": 25565, "map_port": 4443, "icon": "cube"},
 }
 APP_STATE = {"backup_running": False, "last": {}}   # last: app -> {t, ok, size, msg}
 APP_STATE_FILE = os.path.join(DATA, "apps.json")
@@ -108,6 +108,139 @@ def rcon(*cmd):
     return docker("exec", "minecraft", "rcon-cli", *cmd, timeout=20).strip()
 
 
+ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07")
+
+
+RCON_NOISE = re.compile(r"Thread RCON Client \S+ (started|shutting down)$")   # one pair per rcon-cli call (the page polls the whitelist)
+
+
+def mc_log(tail=300):
+    """The server console's last lines as [[unix time, text], ...] (docker keeps the container's output)."""
+    # bytes, not text=True: universal newlines would turn the console's \r redraws into extra lines
+    p = subprocess.run(["docker", "logs", "--timestamps", "--tail", str(tail), "minecraft"], capture_output=True, timeout=15)
+    if p.returncode != 0:
+        raise RuntimeError((p.stderr.decode(errors="replace").strip() or "docker logs failed").splitlines()[-1])
+    out = []
+    for raw in (p.stdout + p.stderr).decode(errors="replace").split("\n"):
+        ts, _, text = raw.partition(" ")
+        text = ANSI_RE.sub("", text.rstrip("\r").rsplit("\r", 1)[-1]).rstrip()   # the console redraws its "> " prompt with \r
+        if not text or text.startswith(">") or RCON_NOISE.search(text):
+            continue
+        try:
+            t = datetime.fromisoformat(ts[:26].rstrip("Z") + "+00:00").timestamp()
+        except ValueError:
+            t = 0
+        out.append([t, text])
+    out.sort(key=lambda x: x[0])
+    return out[-tail:]
+
+
+# ------------------------------------------------------------------ console tab-completion
+# RCON has no completion, so it's built from `minecraft:help` (every command's usage, plugins
+# included) plus player names: literals in the usage are offered as they are, <arguments> get
+# players or a known list of values.
+MC_ARG_VALUES = {
+    "gamemode": ["survival", "creative", "adventure", "spectator"],
+    "difficulty": ["peaceful", "easy", "normal", "hard"],
+    "weather": ["clear", "rain", "thunder"],
+    "time": ["day", "noon", "night", "midnight"],
+    "value": ["true", "false"],
+}
+MC_PLAYER_ARGS = re.compile(r"target|player|victim|destination|name", re.I)
+MC_PLAYER_CMDS = {"tpa", "tpahere", "tp", "tphere", "tpo", "tpohere", "tpoffline", "co", "msg", "tell", "w", "kick", "ban", "op", "deop", "pardon"}
+MC_GREEDY = re.compile(r"message|reason|args|action", re.I)
+
+
+def _mc_help(cmd=""):
+    def get():
+        out = ANSI_RE.sub("", rcon("minecraft:help", cmd) if cmd else rcon("minecraft:help"))
+        out = re.sub(r"§.", "", out)
+        pat = r"/(?=" + re.escape(cmd) + r"(?: |$))" if cmd else r"/(?=[\w:?.-]+(?: |$|/))"
+        return [u.strip() for u in re.split(pat, out) if u.strip()]
+    return cached(f"mchelp:{cmd}", 600, get)
+
+
+def _usage_tokens(u):
+    """'time query (time|<timeline>|gametime)' -> [['time'], ['query'], ['time', '<timeline>', 'gametime']]"""
+    toks, depth, cur = [], 0, ""
+    for ch in u:
+        if ch in "([":
+            depth += 1
+        elif ch in ")]":
+            depth -= 1
+        if ch == " " and depth == 0:
+            toks.append(cur)
+            cur = ""
+        else:
+            cur += ch
+    if cur:
+        toks.append(cur)
+    return [[a for a in re.sub(r"^[(\[]|[)\]]$", "", t).split("|") if a] or [t] for t in toks]
+
+
+def _mc_players():
+    names = set(mc_status().get("names") or [])
+    try:
+        with open(os.path.join(APPS_ROOT, "minecraft", "data", "whitelist.json")) as f:
+            names |= {p["name"] for p in json.load(f)}
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return sorted(names, key=str.lower)
+
+
+def mc_complete(line):
+    """Suggestions for the word being typed, the full line each one makes, and usage hints."""
+    line = line.lstrip("/")
+    words = line.split(" ")
+    part, done = words[-1], words[:-1]
+    if not done:
+        cmds = sorted({u.split(" ")[0] for u in _mc_help() if " -> " not in u})
+        if ":" not in part:
+            cmds = [c for c in cmds if ":" not in c]
+        sug = [c for c in cmds if c.lower().startswith(part.lower())]
+        return {"from": 0, "suggestions": sug[:60], "hints": []}
+    cmd = done[0].lower()
+    usages = [u for u in _mc_help(cmd) if u.split(" ")[0].lower() == cmd]
+    sug, hints = [], []
+    for u in usages:
+        toks = _usage_tokens(u)[1:]
+        ok = True
+        for i, w in enumerate(done[1:]):
+            if i >= len(toks):
+                ok = toks and any(a.startswith("<") and re.search(r"message|reason|args|action", a) for a in toks[-1])
+                break
+            alts = toks[i]
+            if not any(a.startswith("<") or a.lower() == w.lower() for a in alts):
+                ok = False
+                break
+        if not ok:
+            continue
+        i = len(done) - 1
+        if i >= len(toks):
+            if toks and any(a.startswith("<") and MC_GREEDY.search(a) for a in toks[-1]):
+                hints.append(u)   # free text (say, kick reason, plugin args): nothing to suggest
+            continue
+        if not any(a.startswith("<") or a.lower().startswith(part.lower()) for a in toks[i]):
+            continue
+        hints.append(u)
+        for a in toks[i]:
+            if a.startswith("<"):
+                key = a.strip("<>").lower()
+                if key == "args":
+                    vals = _mc_players() if cmd.split(":")[-1] in MC_PLAYER_CMDS else []
+                else:
+                    vals = MC_ARG_VALUES.get(key) or (["@a", "@p", "@s", "@r", *_mc_players()] if MC_PLAYER_ARGS.search(key) else [])
+                sug += vals
+            else:
+                sug.append(a)
+    seen, out = set(), []
+    for x in sug:
+        if x.lower().startswith(part.lower()) and x not in seen:
+            seen.add(x)
+            out.append(x)
+    return {"from": len(" ".join(done)) + 1, "suggestions": out[:60], "hints": sorted(set(hints))[:6]}
+
+
 def vault_signups():
     try:
         with open(os.path.join(APPS_ROOT, "vaultwarden", "compose.yml")) as f:
@@ -156,6 +289,8 @@ def app_urls(app):
         info = lan_info()
         out["address"] = host or ""
         out["lan_address"] = info[2] if info else ""
+    if a.get("map_port") and host and os.path.isdir(os.path.join(APPS_ROOT, app, "data", "plugins", "BlueMap")):
+        out["map"] = f"https://{host}:{a['map_port']}"   # BlueMap's web map (tailscale serve -> 127.0.0.1:8100)
     return out
 
 
@@ -168,10 +303,16 @@ def apps_status(detail=False):
         c = cs.get(key) or {}
         it = {"id": key, "name": a["name"], "what": a["what"], "icon": a["icon"], "state": c.get("state") or "missing",
               "status": c.get("status"), "cpu": c.get("cpu"), "mem": c.get("mem"), **app_urls(key),
-              "backup": APP_STATE["last"].get(key)}
+              "backup": APP_STATE["last"].get(key), "always_on": bool(SETTINGS["always_on"].get(key)) if key == "minecraft" else None}
         if key == "minecraft" and it["state"] == "running":
             it["mc"] = mc_status()
             if detail:
+                try:
+                    it["forceloaded"] = len(mc_forceloaded())
+                    cfg = SETTINGS["always_on"].get("minecraft")
+                    it["keep_area"] = cfg.get("area") if isinstance(cfg, dict) else None
+                except Exception:  # noqa
+                    pass
                 try:
                     wl = rcon("whitelist", "list")
                     names = wl.split(":", 1)[1] if ":" in wl else ""
@@ -295,6 +436,112 @@ def apps_loop():
         time.sleep(300)
 
 
+# Minecraft "always on": the container is kept running, and since 1.21.9 the world loads no chunks
+# at all while nobody is online, so a square around world spawn is force-loaded (as spawn chunks used
+# to be). Chunks force-loaded by hand in the game stay loaded as they always do.
+KEEP_RADIUS = 2   # chunks around the spawn chunk: 5 x 5, the old default spawn chunk area
+
+
+def mc_spawn():
+    """World spawn (x, z) from level.dat: the "spawn" compound's "pos" int array (1.21.9+), else
+    the older SpawnX / SpawnZ ints."""
+    import gzip
+    with gzip.open(os.path.join(APPS_ROOT, "minecraft", "data", "world", "level.dat")) as f:
+        d = f.read()
+    i = d.find(b"\x0a\x00\x05spawn")
+    j = d.find(b"\x0b\x00\x03pos", i) if i >= 0 else -1
+    if j >= 0 and struct.unpack(">i", d[j + 6:j + 10])[0] == 3:
+        x, _, z = struct.unpack(">3i", d[j + 10:j + 22])
+        return x, z
+    out = []
+    for k in (b"SpawnX", b"SpawnZ"):
+        j = d.find(b"\x03\x00\x06" + k)
+        out.append(struct.unpack(">i", d[j + 9:j + 13])[0] if j >= 0 else 0)
+    return tuple(out)
+
+
+def keep_area():
+    x, z = mc_spawn()
+    cx, cz, r = x >> 4, z >> 4, KEEP_RADIUS
+    return [(cx - r) * 16, (cz - r) * 16, (cx + r) * 16 + 15, (cz + r) * 16 + 15]
+
+
+def mc_forceloaded():
+    """Chunks force-loaded in the overworld, as [x, z] chunk coordinates."""
+    out = ANSI_RE.sub("", rcon("forceload", "query"))
+    return [[int(a), int(b)] for a, b in re.findall(r"\[(-?\d+),\s*(-?\d+)\]", out.split(":", 1)[-1])]
+
+
+def mc_keep_loaded():
+    """Make sure the spawn square is force-loaded (and move it if the world spawn moved)."""
+    cfg = SETTINGS["always_on"].get("minecraft")
+    cfg = cfg if isinstance(cfg, dict) else {"on": True}   # older settings stored plain True
+    area = keep_area()
+    old = cfg.get("area")
+    if old and old != area:
+        rcon("forceload remove " + " ".join(map(str, old)))
+    if "is not marked" in ANSI_RE.sub("", rcon(f"forceload query {area[0] + 8 + KEEP_RADIUS * 16} {area[1] + 8 + KEEP_RADIUS * 16}")) or old != area:
+        rcon("forceload add " + " ".join(map(str, area)))
+    if old != area:
+        cfg["area"] = area
+        SETTINGS["always_on"]["minecraft"] = cfg
+        save_settings()
+
+
+def set_always_on(app, on):
+    running = (containers().get(app) or {}).get("state") == "running"
+    if on:
+        SETTINGS["always_on"][app] = {"on": True}
+        save_settings()
+        docker("update", "--restart", "always", app, timeout=30)
+        if not running:
+            docker("start", app, timeout=120)
+        elif app == "minecraft":
+            try:
+                mc_keep_loaded()
+            except (RuntimeError, subprocess.SubprocessError, OSError):
+                pass   # still starting up: the keeper does it within a minute
+    else:
+        cfg = SETTINGS["always_on"].pop(app, None) or {}
+        save_settings()
+        docker("update", "--restart", "unless-stopped", app, timeout=30)
+        if app == "minecraft" and running and isinstance(cfg, dict) and cfg.get("area"):
+            try:
+                rcon("forceload remove " + " ".join(map(str, cfg["area"])))
+            except (RuntimeError, subprocess.SubprocessError, OSError):
+                pass
+
+
+def keeper_loop():
+    """Apps marked "always on": put back the restart policy (a `docker compose up` resets it to the
+    compose file's), start the container if it stopped, and keep Minecraft's spawn square loaded."""
+    time.sleep(60)
+    while True:
+        try:
+            want = [a for a, on in SETTINGS["always_on"].items() if on and a in APPS]
+            if want:
+                _CACHE.pop("containers", None)
+                cs = containers()
+                for app in want:
+                    c = cs.get(app)
+                    if not c:
+                        continue
+                    try:
+                        if docker("inspect", "--format", "{{.HostConfig.RestartPolicy.Name}}", app, timeout=10).strip() != "always":
+                            docker("update", "--restart", "always", app, timeout=30)
+                        if c["state"] in ("exited", "created", "dead"):
+                            docker("start", app, timeout=120)
+                            _CACHE.pop("containers", None)
+                            log("system", "", "app-keeper", f"{app} was {c['state']}, started it")
+                        elif app == "minecraft" and c["state"] == "running" and (mc_status() or {}).get("up"):
+                            mc_keep_loaded()
+                    except (RuntimeError, subprocess.SubprocessError, OSError) as e:
+                        print(f"[nas-web] keeper {app}: {e}", flush=True)
+        except Exception as e:  # noqa
+            print(f"[nas-web] keeper: {e}", flush=True)
+        time.sleep(60)
+
+
 # ------------------------------------------------------------------ the Home page
 def home_data(user, is_admin):
     now = time.time()
@@ -342,6 +589,20 @@ class HomeHandler:
             return self.err(403, "not for guests")
         self.send_json(home_data(self.user, self.is_admin))
 
+    def get_admin_mc_console(self):
+        c = containers().get("minecraft") or {}
+        try:
+            lines = mc_log(int(self.query().get("tail", 300)) if self.query().get("tail", "").isdigit() else 300)
+        except (RuntimeError, subprocess.SubprocessError, OSError) as e:
+            return self.err(500, str(e))
+        self.send_json({"state": c.get("state") or "missing", "lines": lines, "now": time.time()})
+
+    def get_admin_mc_complete(self):
+        try:
+            self.send_json(mc_complete(self.query().get("line", "")[:300]))
+        except (RuntimeError, subprocess.SubprocessError, OSError) as e:
+            self.err(500, str(e))
+
     def get_admin_apps(self):
         self.send_json(apps_status(detail=True))
 
@@ -363,7 +624,13 @@ class HomeHandler:
         if app not in APPS:
             return self.err(404, "unknown app")
         try:
-            if op in ("start", "stop", "restart"):
+            if op == "always_on" and app == "minecraft":
+                on = bool(d.get("on"))
+                set_always_on(app, on)
+                log(self.user, self.ip, "app-settings", f"{app} always on {'on' if on else 'off'}")
+            elif op in ("start", "stop", "restart"):
+                if op == "stop" and SETTINGS["always_on"].get(app):
+                    set_always_on(app, False)   # a deliberate stop wins; otherwise the keeper restarts it
                 docker(op, app, timeout=120)
                 _CACHE.pop("containers", None)
                 log(self.user, self.ip, f"app-{op}", app)
@@ -378,6 +645,15 @@ class HomeHandler:
                 log(self.user, self.ip, "minecraft-whitelist", f"{op[10:]} {name}")
                 if "not exist" in msg.lower() or "couldn't" in msg.lower():
                     return self.err(400, msg)
+            elif op == "console" and app == "minecraft":
+                cmd = str(d.get("cmd") or "").strip().lstrip("/").strip()
+                if not cmd or len(cmd) > 256 or any(c in cmd for c in "\r\n\x00"):
+                    return self.err(400, "type one command, up to 256 characters")
+                t = time.time()
+                reply = ANSI_RE.sub("", rcon(cmd))
+                log(self.user, self.ip, "minecraft-console", cmd[:120])
+                _CACHE.pop("mc", None)
+                return self.send_json({"t": t, "cmd": cmd, "reply": reply})
             elif op == "op" and app == "minecraft":
                 name = str(d.get("name") or "").strip()
                 if not re.fullmatch(r"\w{3,16}", name):

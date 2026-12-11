@@ -329,7 +329,7 @@ function appCtl(a) {
   return h("div", { class: "hm-appctl" },
     h("span", { class: "small muted" }, run && a.cpu != null ? `CPU ${a.cpu.toFixed(1)}%` + (a.mem && !/^0\s*B$/.test(a.mem) ? ` · ${a.mem}` : "") + ` · ${a.status}` : a.status || ""),
     run ? h("button", { class: "btn sm", onclick: () => appOp({ op: "restart", app: a.id }, `${a.name} restarted`) }, icon("refresh"), "Restart") : null,
-    run ? h("button", { class: "btn sm danger", onclick: async () => { if ((await modal({ title: `Stop ${a.name}?`, body: "It stays stopped until you start it again (or the Pi restarts).", confirm: "Stop", danger: true })) != null) appOp({ op: "stop", app: a.id }, "Stopped"); } }, icon("pause"), "Stop")
+    run ? h("button", { class: "btn sm danger", onclick: async () => { if ((await modal({ title: `Stop ${a.name}?`, body: a.always_on ? "It stays stopped until you start it again. This also turns off Always on." : "It stays stopped until you start it again (or the Pi restarts).", confirm: "Stop", danger: true })) != null) appOp({ op: "stop", app: a.id }, "Stopped"); } }, icon("pause"), "Stop")
       : h("button", { class: "btn sm primary", onclick: () => appOp({ op: "start", app: a.id }, `${a.name} started`) }, icon("play"), "Start"));
 }
 function urlRow(label, url) {
@@ -362,12 +362,151 @@ function appCard(a) {
     body = [
       a.state === "running" ? h("div", { class: "hm-stats" }, stat("Players", mc.up ? `${mc.online}` : "—", mc.up ? ` / ${mc.max}` : "", mc.names?.length ? mc.names.join(", ") : mc.up ? "nobody right now" : "starting…"), stat("Version", mc.version || "—")) : null,
       h("div", { class: "grid g2 tight" }, a.address ? urlRow("Join over Tailscale", a.address) : null, a.lan_address ? urlRow("Join at home", a.lan_address) : null),
+      a.map ? h("div", { class: "hm-row" }, urlRow("World map", a.map), h("a", { class: "btn", href: a.map, target: "_blank", rel: "noopener" }, "Open map", icon("ext"))) : null,
       h("div", {}, h("b", { class: "small" }, "Who can join"), h("div", { class: "small muted" }, "Only people on this list. Friends also need to be on your Tailscale network (share the Pi with them in the Tailscale admin page)."),
         h("div", { class: "hm-chips", style: "margin:8px 0" }, wl.length ? wl.map((n) => h("span", { class: "hm-chip" }, icon("users"), n,
           h("button", { class: "x", "aria-label": `Remove ${n}`, onclick: () => appOp({ op: "whitelist_remove", app: a.id, name: n }, `${n} removed`) }, icon("x")))) : h("span", { class: "small muted" }, "Nobody yet — add your own name first.")),
-        h("div", { class: "hm-row" }, inp, h("button", { class: "btn", onclick: add }, icon("plus"), "Add player")))];
+        h("div", { class: "hm-row" }, inp, h("button", { class: "btn", onclick: add }, icon("plus"), "Add player"))),
+      h("div", {}, h("label", { class: "check" }, h("input", { type: "checkbox", checked: !!a.always_on, onchange: (e) => appOp({ op: "always_on", app: a.id, on: e.target.checked }, e.target.checked ? "Minecraft stays on, world keeps running" : "Always on turned off") }),
+          h("b", {}, "Always on"), " — keep the world running with nobody online"),
+        h("div", { class: "small muted", style: "margin-left:26px" },
+          a.always_on ? `The chunks around spawn (5 × 5) stay loaded${a.forceloaded ? ` · ${plural(a.forceloaded, "force-loaded chunk")} in all, counting ones you added with /forceload` : ""}. The server starts with the Pi and comes back if it stops or crashes.`
+            : `With nobody online the world stands still: no chunks are loaded, so farms and furnaces stop${a.forceloaded ? ` (except ${plural(a.forceloaded, "chunk")} added with /forceload)` : ""}.`)),
+      mcConsoleBlock(a)];
   }
   return h("div", { class: "card panel hm-appcard" }, head, h("div", { class: "grid", style: "gap:12px" }, body), h("div", { class: "hm-foot" }, bk, appCtl(a)));
+}
+// Minecraft console: one long-lived panel (kept across renders so the log's scroll and the
+// command box's focus survive the page's 15 s refresh), polled every 2 s while open.
+const mcCon = { open: false, lines: [], mine: [], hist: [], hi: -1, sig: "", el: null, log: null, inp: null, sug: null, stick: true, top: 0, busy: false,
+  comp: null, cyc: -1, compT: 0, compSeq: 0 };
+function mcConEl() {
+  if (mcCon.el) return mcCon.el;
+  const log = mcCon.log = h("pre", { class: "term mc-log", "aria-live": "polite" });
+  log.addEventListener("scroll", () => { mcCon.top = log.scrollTop; mcCon.stick = log.scrollHeight - log.scrollTop - log.clientHeight < 30; });
+  const inp = mcCon.inp = h("input", { class: "input mc-cmd", placeholder: "Command, e.g. say hi  ·  ↑ for earlier ones", maxlength: 256, autocomplete: "off", spellcheck: "false", autocapitalize: "off" });
+  inp.addEventListener("input", () => { mcCon.cyc = -1; mcCompleteSoon(); });
+  inp.addEventListener("keydown", (e) => {
+    if (e.key === "Tab") { if (inp.value.trim()) { e.preventDefault(); mcTab(e.shiftKey ? -1 : 1); } return; }
+    if (e.key === "Escape") { mcCon.comp = null; mcSugPaint(); return; }
+    if (e.key === "Enter") { e.preventDefault(); mcSend(inp.value); }
+    else if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+      if (!mcCon.hist.length) return;
+      e.preventDefault();
+      mcCon.hi = e.key === "ArrowUp" ? Math.min(mcCon.hist.length - 1, mcCon.hi + 1) : Math.max(-1, mcCon.hi - 1);
+      inp.value = mcCon.hi < 0 ? "" : mcCon.hist[mcCon.hi];
+    }
+  });
+  const quick = [["list", "Who's on"], ["save-all", "Save world"], ["time set day", "Make it day"], ["weather clear", "Clear weather"]];
+  mcCon.sug = h("div", { class: "mc-sug" });
+  mcCon.el = h("div", { class: "mc-con" },
+    log,
+    h("div", { class: "hm-row" }, h("span", { class: "mc-prompt", "aria-hidden": "true" }, ">"), inp, h("button", { class: "btn primary", onclick: () => mcSend(inp.value) }, "Send")),
+    mcCon.sug,
+    h("div", { class: "hm-row" }, quick.map(([c, l]) => h("button", { class: "btn sm ghost", title: c, onclick: () => mcSend(c) }, l)),
+      h("button", { class: "btn sm ghost", title: "Copy the whole log", onclick: () => copyText(mcCon.log.innerText) }, icon("copy"), "Copy log"),
+      h("span", { class: "small muted", style: "margin-left:auto" }, "Tab completes. No slash needed. ", h("code", {}, "stop"), " shuts the server down.")));
+  mcCon.el.__keep = true;
+  return mcCon.el;
+}
+function mcPaint() {
+  if (!mcCon.log) return;
+  const all = [...mcCon.lines.map(([t, x]) => ({ t, x })), ...mcCon.mine].sort((a, b) => a.t - b.t);
+  const sig = `${mcCon.lines.length}:${mcCon.lines.at(-1)?.[0]}:${mcCon.lines.at(-1)?.[1]}:${mcCon.mine.length}`;
+  if (sig === mcCon.sig) return;
+  // don't redraw under a selection the user is making or about to copy; the next poll catches up
+  const sel = document.getSelection();
+  if (sel && !sel.isCollapsed && mcCon.log.contains(sel.anchorNode)) return;
+  mcCon.sig = sig;
+  mcCon.log.replaceChildren(...(all.length ? all.map((l) => h("div", { class: l.cls || mcLineCls(l.x) }, l.x)) : [h("div", { class: "muted" }, "Nothing logged yet.")]));
+  if (mcCon.stick) mcCon.log.scrollTop = mcCon.log.scrollHeight;
+}
+function mcLineCls(x) { return /\b(ERROR|SEVERE)\b/.test(x) ? "e" : /\bWARN\b/.test(x) ? "w" : /joined the game|left the game/.test(x) ? "j" : /<[\w]{3,16}> /.test(x) ? "c" : ""; }
+async function mcPoll() {
+  if (!mcCon.open) return;
+  try { const r = await apiOnce("admin/mc-console?tail=400"); mcCon.lines = r.lines; mcCon.state = r.state; }
+  catch (e) { mcCon.lines = [[Date.now() / 1000, "Couldn't read the log: " + e.message]]; }
+  mcPaint();
+}
+// Tab completion: suggestions come from the server (the commands' usage + player names)
+function mcCompleteSoon() { clearTimeout(mcCon.compT); mcCon.compT = setTimeout(mcComplete, 180); }
+async function mcComplete() {
+  const line = mcCon.inp.value, seq = ++mcCon.compSeq;
+  if (!line.trim()) { mcCon.comp = null; mcSugPaint(); return null; }
+  try {
+    const r = await apiOnce("admin/mc-complete?line=" + encodeURIComponent(line.replace(/^\//, "")));
+    if (seq !== mcCon.compSeq) return null;
+    mcCon.comp = { ...r, line: line.replace(/^\//, ""), base: line.replace(/^\//, "").slice(0, r.from) };
+  } catch { mcCon.comp = null; }
+  mcSugPaint();
+  return mcCon.comp;
+}
+function mcApply(word, space) {
+  const c = mcCon.comp; if (!c) return;
+  mcCon.inp.value = c.base + word + (space ? " " : "");
+  mcCon.inp.focus();
+}
+async function mcTab(dir) {
+  let c = mcCon.comp;
+  if (!c || c.line !== mcCon.inp.value.replace(/^\//, "") && mcCon.cyc < 0) { clearTimeout(mcCon.compT); c = await mcComplete(); }
+  if (!c || !c.suggestions.length) return;
+  const s = c.suggestions;
+  if (s.length === 1) { mcApply(s[0], true); mcCon.cyc = -1; mcCompleteSoon(); return; }
+  if (mcCon.cyc < 0) {   // first Tab: fill in what all suggestions share
+    const part = c.line.slice(c.from);
+    let pre = s[0];
+    for (const x of s) while (!x.toLowerCase().startsWith(pre.toLowerCase())) pre = pre.slice(0, -1);
+    if (pre.length > part.length) { mcApply(pre); mcCon.comp = { ...c, line: c.base + pre }; return; }
+  }
+  mcCon.cyc = (mcCon.cyc + dir + s.length + (mcCon.cyc < 0 && dir < 0 ? 1 : 0)) % s.length;
+  mcApply(s[mcCon.cyc]);
+  mcSugPaint();
+}
+function mcSugPaint() {
+  const el = mcCon.sug; if (!el) return;
+  const c = mcCon.comp;
+  if (!c || (!c.suggestions.length && !c.hints.length)) { el.replaceChildren(); return; }
+  el.replaceChildren(
+    ...c.hints.slice(0, 3).map((u) => h("div", { class: "mc-hint" }, u)),
+    c.suggestions.length ? h("div", { class: "mc-chips" }, c.suggestions.slice(0, 24).map((x, i) =>
+      h("button", { class: "mc-chip" + (i === mcCon.cyc ? " on" : ""), onmousedown: (e) => e.preventDefault(), onclick: () => { mcApply(x, true); mcCon.cyc = -1; mcCompleteSoon(); } }, x)),
+      c.suggestions.length > 24 ? h("span", { class: "small muted" }, `+${c.suggestions.length - 24} more`) : null) : null);
+}
+async function mcSend(cmd) {
+  cmd = cmd.trim().replace(/^\//, "").trim();
+  if (!cmd || mcCon.busy) return;
+  if (/^(stop|end)\b/i.test(cmd) && (await modal({ title: "Stop the Minecraft server?", body: "Everyone is kicked and the server stays off until you press Start.", confirm: "Stop", danger: true })) == null) return;
+  if (mcCon.hist[0] !== cmd) mcCon.hist.unshift(cmd);
+  mcCon.hist.length = Math.min(mcCon.hist.length, 50); mcCon.hi = -1;
+  mcCon.inp.value = ""; mcCon.busy = true; mcCon.stick = true; mcCon.comp = null; mcCon.cyc = -1; mcSugPaint();
+  const t = Date.now() / 1000;
+  mcCon.mine.push({ t, x: "> " + cmd, cls: "me" });
+  mcPaint();
+  try {
+    const r = await api("admin/apps", { json: { op: "console", app: "minecraft", cmd } });
+    const reply = (r.reply || "").trim();
+    mcCon.mine.push({ t: t + 0.001, x: reply || "(done, no reply)", cls: reply ? "re" : "re muted" });
+  } catch (e) { mcCon.mine.push({ t: t + 0.001, x: e.message, cls: "e" }); }
+  mcCon.mine = mcCon.mine.slice(-200); mcCon.busy = false;
+  mcPaint(); mcCon.inp.focus();
+  setTimeout(mcPoll, 600);
+}
+function mcToggle(on) {
+  mcCon.open = on;
+  if (on) { mcConEl(); mcCon.stick = true; mcCon.sig = ""; every("mccon", 2000, mcPoll); setTimeout(() => mcCon.inp?.focus(), 50); }
+  else stopEvery("mccon");
+  render();
+}
+function mcConsoleBlock(a) {
+  if (a.state !== "running") return mcCon.open ? (mcToggle(false), null) : null;
+  if (!mcCon.open) return h("div", {}, h("button", { class: "btn", onclick: () => mcToggle(true) }, icon("term"), "Open console"));
+  const el = mcConEl(), focused = document.activeElement === mcCon.inp;
+  if (!toolTimers.mccon) every("mccon", 2000, mcPoll);   // came back to the page with it open
+  requestAnimationFrame(() => { if (mcCon.stick) mcCon.log.scrollTop = mcCon.log.scrollHeight; else mcCon.log.scrollTop = mcCon.top; if (focused) mcCon.inp.focus(); });
+  return h("div", { class: "grid", style: "gap:8px" },
+    h("div", { class: "hm-row" }, h("b", { class: "small" }, "Server console"), h("span", { class: "small muted" }, "live · updates every 2 s"),
+      h("button", { class: "btn sm ghost", style: "margin-left:auto", onclick: () => mcToggle(false) }, icon("x"), "Close")),
+    el);
 }
 function appBackupsCard(d) {
   const c = d.settings;

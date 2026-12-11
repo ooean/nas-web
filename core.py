@@ -164,6 +164,9 @@ DEFAULT_SETTINGS = {
     "downloads": {"parallel": 2, "night_start": 1, "night_end": 7},
     # containers in /srv/apps: a daily copy of each app's data into nas:/Backups/Apps
     "apps": {"backup": True, "hour": 2, "keep": 14},
+    # apps kept running no matter what (app -> True): restart policy "always", and a check every
+    # minute starts the container again if it isn't running
+    "always_on": {},
 }
 
 
