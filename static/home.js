@@ -363,8 +363,16 @@ function appCard(a) {
       a.state === "running" ? h("div", { class: "hm-stats" }, stat("Players", mc.up ? `${mc.online}` : "—", mc.up ? ` / ${mc.max}` : "", mc.names?.length ? mc.names.join(", ") : mc.up ? "nobody right now" : "starting…"), stat("Version", mc.version || "—")) : null,
       h("div", { class: "grid g2 tight" }, a.address ? urlRow("Join over Tailscale", a.address) : null, a.lan_address ? urlRow("Join at home", a.lan_address) : null),
       a.map ? h("div", { class: "hm-row" }, urlRow("World map", a.map), h("a", { class: "btn", href: a.map, target: "_blank", rel: "noopener" }, "Open map", icon("ext"))) : null,
-      h("div", {}, h("b", { class: "small" }, "Who can join"), h("div", { class: "small muted" }, "Only people on this list. Friends also need to be on your Tailscale network (share the Pi with them in the Tailscale admin page)."),
-        h("div", { class: "hm-chips", style: "margin:8px 0" }, wl.length ? wl.map((n) => h("span", { class: "hm-chip" }, icon("users"), n,
+      h("div", {}, h("b", { class: "small" }, "Who can join"),
+        h("label", { class: "check", style: "margin:6px 0" }, h("input", { type: "checkbox", checked: a.whitelist_on !== false, onchange: async (e) => {
+          const on = e.target.checked;
+          if (!on && (await modal({ title: "Let anyone join?", body: "Anyone who can reach the server (your home Wi-Fi or your Tailscale network) can join, not only the people on the list. Takes effect right away, no restart.", confirm: "Turn off whitelist", danger: true })) == null) { e.target.checked = true; return; }
+          appOp({ op: "whitelist", app: a.id, on }, on ? "Whitelist on: only listed players can join" : "Whitelist off: anyone can join");
+        } }), h("b", {}, "Whitelist"), " — only people on the list can join"),
+        h("div", { class: "small muted" }, a.whitelist_on === false
+          ? h("span", { style: "color:var(--warn)" }, "Off: anyone on your Wi-Fi or Tailscale network can join. The list below is kept for when you turn it back on.")
+          : "Only people on this list. Friends also need to be on your Tailscale network (share the Pi with them in the Tailscale admin page). Turning it on kicks anyone online who isn't listed."),
+        h("div", { class: "hm-chips", style: `margin:8px 0${a.whitelist_on === false ? ";opacity:.55" : ""}` }, wl.length ? wl.map((n) => h("span", { class: "hm-chip" }, icon("users"), n,
           h("button", { class: "x", "aria-label": `Remove ${n}`, onclick: () => appOp({ op: "whitelist_remove", app: a.id, name: n }, `${n} removed`) }, icon("x")))) : h("span", { class: "small muted" }, "Nobody yet — add your own name first.")),
         h("div", { class: "hm-row" }, inp, h("button", { class: "btn", onclick: add }, icon("plus"), "Add player"))),
       h("div", {}, h("label", { class: "check" }, h("input", { type: "checkbox", checked: !!a.always_on, onchange: (e) => appOp({ op: "always_on", app: a.id, on: e.target.checked }, e.target.checked ? "Minecraft stays on, world keeps running" : "Always on turned off") }),

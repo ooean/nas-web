@@ -263,6 +263,30 @@ def set_vault_signups(on):
         raise RuntimeError(p.stderr.strip()[-300:])
 
 
+def mc_whitelist_on():
+    """Live state from server.properties (the game rewrites it on /whitelist on|off)."""
+    try:
+        with open(os.path.join(APPS_ROOT, "minecraft", "data", "server.properties")) as f:
+            m = re.search(r"^white-list=(\w+)", f.read(), re.M)
+        return bool(m) and m.group(1).lower() == "true"
+    except OSError:
+        return None
+
+
+def set_mc_whitelist(on):
+    """Flip it live over rcon (no restart, friends stay online), and in compose.yml so the image's
+    startup script doesn't put it back the next time the container is recreated."""
+    rcon("whitelist", "on" if on else "off")
+    path = os.path.join(APPS_ROOT, "minecraft", "compose.yml")
+    with open(path) as f:
+        s = f.read()
+    v = "true" if on else "false"
+    for key in ("ENABLE_WHITELIST", "ENFORCE_WHITELIST"):
+        s = re.sub(rf'^(\s*{key}:\s*)"?\w+"?', rf'\g<1>"{v}"', s, flags=re.M)
+    with open(path, "w") as f:
+        f.write(s)
+
+
 def tailnet_host():
     """This Pi's name on the tailnet, e.g. pi5.example-tailnet.ts.net."""
     def get():
@@ -313,6 +337,7 @@ def apps_status(detail=False):
                     it["keep_area"] = cfg.get("area") if isinstance(cfg, dict) else None
                 except Exception:  # noqa
                     pass
+                it["whitelist_on"] = mc_whitelist_on()
                 try:
                     wl = rcon("whitelist", "list")
                     names = wl.split(":", 1)[1] if ":" in wl else ""
@@ -679,6 +704,10 @@ class HomeHandler:
             elif op == "signups" and app == "vaultwarden":
                 set_vault_signups(bool(d.get("on")))
                 log(self.user, self.ip, "app-settings", f"vaultwarden signups {'on' if d.get('on') else 'off'}")
+            elif op == "whitelist" and app == "minecraft":
+                on = bool(d.get("on"))
+                set_mc_whitelist(on)
+                log(self.user, self.ip, "app-settings", f"minecraft whitelist {'on' if on else 'off'}")
             elif op in ("whitelist_add", "whitelist_remove") and app == "minecraft":
                 name = str(d.get("name") or "").strip()
                 if not re.fullmatch(r"\w{3,16}", name):
