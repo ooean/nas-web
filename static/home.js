@@ -380,9 +380,64 @@ function appCard(a) {
         h("div", { class: "small muted", style: "margin-left:26px" },
           a.always_on ? `The chunks around spawn (5 × 5) stay loaded${a.forceloaded ? ` · ${plural(a.forceloaded, "force-loaded chunk")} in all, counting ones you added with /forceload` : ""}. The server starts with the Pi and comes back if it stops or crashes.`
             : `With nobody online the world stands still: no chunks are loaded, so farms and furnaces stop${a.forceloaded ? ` (except ${plural(a.forceloaded, "chunk")} added with /forceload)` : ""}.`)),
+      a.worlds ? mcWorldsBlock(a) : null,
       mcConsoleBlock(a)];
   }
   return h("div", { class: "card panel hm-appcard" }, head, h("div", { class: "grid", style: "gap:12px" }, body), h("div", { class: "hm-foot" }, bk, appCtl(a)));
+}
+// Minecraft worlds: which one the server plays, switching between them, making new ones.
+const MC_TYPES = { normal: "Default", flat: "Superflat", large_biomes: "Large biomes", amplified: "Amplified" };
+const MC_MODES = { survival: "Survival", creative: "Creative", adventure: "Adventure" };
+let mcWorldPoll = 0;
+function mcWorldsBlock(a) {
+  const ws = a.worlds || [], job = a.world_job || {};
+  clearTimeout(mcWorldPoll);
+  if (job.running) mcWorldPoll = setTimeout(() => { if (location.hash.includes("apps")) loadApps(); }, 2500);
+  const online = (a.mc && a.mc.online) || 0;
+  const switchTo = async (w) => {
+    if ((await modal({ title: `Play ${w.name}?`, body: `The server saves and restarts with ${w.name}${online ? ` — the ${plural(online, "player")} online get disconnected for a minute or two` : ""}. The other world stays as it is, ready to switch back.`, confirm: "Switch" })) == null) return;
+    appOp({ op: "world_switch", app: a.id, name: w.name }, `Switching to ${w.name}…`);
+  };
+  const del = async (w) => {
+    const v = await modal({ title: `Delete ${w.name}?`, body: `A copy goes to Backups › Apps › minecraft › deleted-worlds first, then it's removed from the server along with its web map. Type the world's name to confirm.`, input: "", confirm: "Delete", danger: true,
+      onOk: (v) => { if (v !== w.name) throw new Error(`Type ${w.name} to confirm`); } });
+    if (v != null) appOp({ op: "world_delete", app: a.id, name: w.name }, `${w.name} deleted (copy kept)`);
+  };
+  const row = (w) => h("div", { class: "hm-row", style: "justify-content:space-between;gap:8px;padding:6px 0;border-top:1px solid var(--line)" },
+    h("div", { style: "min-width:0" }, h("b", {}, w.name), w.active ? h("span", { class: "hm-chip self", style: "margin-left:8px" }, icon("play"), "Playing") : null,
+      h("div", { class: "small muted" }, [MC_MODES[w.mode] || w.mode, w.hardcore ? "hardcore" : null, w.type && w.type !== "normal" ? MC_TYPES[w.type] : null, w.seed ? `seed ${w.seed}` : null,
+        w.new ? "being generated" : w.size != null ? fmtBytes(w.size) : null, w.played && !w.active ? `last played ${fmtAgo(w.played)}` : null].filter(Boolean).join(" · "))),
+    w.active ? null : h("div", { class: "hm-row", style: "flex:none;gap:6px" },
+      h("select", { class: "input", style: "width:auto", "aria-label": `Game mode for ${w.name}`, disabled: job.running, onchange: (e) => appOp({ op: "world_mode", app: a.id, name: w.name, mode: e.target.value }, `${w.name}: ${MC_MODES[e.target.value]}`) },
+        Object.entries(MC_MODES).map(([k, l]) => h("option", { value: k, selected: k === w.mode }, l))),
+      h("button", { class: "btn sm primary", disabled: job.running, onclick: () => switchTo(w) }, icon("play"), "Play"),
+      h("button", { class: "btn sm ghost icon", "aria-label": `Delete ${w.name}`, disabled: job.running, onclick: () => del(w) }, icon("trash"))));
+  return h("div", {}, h("b", { class: "small" }, "Worlds"),
+    job.running ? h("div", { class: "notice", style: "margin:6px 0" }, icon("refresh"), h("div", {}, job.msg || "Working…")) :
+      job.error ? h("div", { class: "notice warn", style: "margin:6px 0" }, icon("alert"), h("div", {}, "World change failed: " + job.error)) : null,
+    h("div", { style: "margin:4px 0 8px" }, ws.map(row)),
+    h("button", { class: "btn", disabled: job.running, onclick: () => mcNewWorld(a) }, icon("plus"), "New world"));
+}
+async function mcNewWorld(a) {
+  const name = h("input", { class: "input", placeholder: "e.g. creative", maxlength: 32, pattern: "[A-Za-z0-9_\\-]+" });
+  const seed = h("input", { class: "input", placeholder: "Random", maxlength: 64 });
+  const type = h("select", { class: "input" }, (a.world_types || Object.keys(MC_TYPES)).map((k) => h("option", { value: k }, MC_TYPES[k] || k)));
+  const mode = h("select", { class: "input" }, Object.entries(MC_MODES).map(([k, l]) => h("option", { value: k }, l)));
+  const hard = h("input", { type: "checkbox" });
+  const f = (l, el, hint) => h("label", { style: "display:grid;gap:4px" }, h("small", { class: "muted" }, l), el, hint ? h("small", { class: "muted" }, hint) : null);
+  const body = h("div", { class: "grid", style: "gap:10px" },
+    h("p", { class: "small muted", style: "margin:0" }, "The server restarts into the new world (it takes a minute or two to generate). Your current world is kept, switch back any time."),
+    f("Name", name, "Letters, digits, - and _"), f("Seed", seed, "Optional: a number or any text"),
+    h("div", { class: "grid g2 tight" }, f("World type", type), f("Game mode", mode)),
+    h("label", { class: "check" }, hard, h("b", {}, "Hardcore"), " — one life, hard difficulty"));
+  setTimeout(() => name.focus(), 50);
+  const ok = await modal({ title: "New world", body, confirm: "Create and play", onOk: () => {
+    const n = name.value.trim();
+    if (!/^[A-Za-z0-9_-]{1,32}$/.test(n)) throw new Error("Pick a name: letters, digits, - or _");
+    if ((a.worlds || []).some((w) => w.name.toLowerCase() === n.toLowerCase())) throw new Error(`There's already a world called ${n}`);
+  } });
+  if (ok == null) return;
+  appOp({ op: "world_create", app: a.id, name: name.value.trim(), seed: seed.value.trim(), type: type.value, mode: mode.value, hardcore: hard.checked }, `Creating ${name.value.trim()}…`);
 }
 // Minecraft console: one long-lived panel (kept across renders so the log's scroll and the
 // command box's focus survive the page's 15 s refresh), polled every 2 s while open.
