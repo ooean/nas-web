@@ -399,7 +399,16 @@ def mc_hub():
     return {"live": bool(live), "tps": (live or {}).get("tps"), "mspt": (live or {}).get("mspt"),
             "players": [{k: p.get(k) for k in ("name", "uuid", "world", "health")} for p in players],
             "uuids": {n: u for n, u in names.items() if n and u in skins}, "worlds": worlds, "arena": mc_arena(),
-            "maps": sorted(f[:-4] for f in os.listdir(MC_MAPS) if f.endswith(".png")) if os.path.isdir(MC_MAPS) else []}
+            "maps": mc_maps()}
+
+
+def mc_maps():
+    """The arena's maps with pictures: maps.json (written with them by the plugin's renderer)."""
+    if not os.path.isdir(MC_MAPS):
+        return []
+    have = {f[:-4] for f in os.listdir(MC_MAPS) if f.endswith(".png")}
+    listed = read_json_file(os.path.join(MC_MAPS, "maps.json"), None) or [{"id": i, "title": i.title()} for i in sorted(have)]
+    return [m for m in listed if m.get("id") in have]
 
 
 def mc_head(uuid):

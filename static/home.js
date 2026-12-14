@@ -367,7 +367,6 @@ const MCW = {
 };
 const MC_TYPE_NAMES = { normal: "Normal", flat: "Superflat", large_biomes: "Large biomes", amplified: "Amplified", void: "Void (empty)" };
 const MC_MODE_NAMES = { survival: "Survival", creative: "Creative", adventure: "Adventure" };
-const MC_MAP_NAMES = { colosseum: "Colosseum", ruins: "Overgrown Ruins", skylands: "Skylands" };
 function mcHead(hub, name, uuid, size = 22) {
   const u = uuid || ((hub && hub.uuids) || {})[name];
   const hue = [...(name || "?")].reduce((s, c) => s + c.charCodeAt(0), 0) * 47 % 360;
@@ -490,13 +489,14 @@ function mcArena(a, w) {
   const phases = { waiting: ["Waiting for players", "idle"], building: ["Building the next map", "busy"], countdown: ["Picking kits", "busy"],
     fight: [lv && lv.sudden ? "Sudden death" : "Fighting", lv && lv.sudden ? "sudden" : "live"], ending: ["Round over", "idle"] };
   const ph = lv ? phases[lv.phase] || [lv.phase, "idle"] : ["Arena offline", "idle"];
-  const cur = lv ? maps.find((id) => (lv.map || "").toLowerCase().includes(id)) : null;
+  const cur = lv ? (maps.find((m) => m.title === lv.map) || {}).id : null;
   const pill = h("div", { class: "mc-pill " + ph[1] }, h("i"), h("b", {}, ph[0]),
     lv && lv.phase !== "waiting" ? h("span", {}, ` · round ${lv.round} · ${lv.map}`) : null,
     lv && (lv.phase === "fight" || lv.phase === "countdown") ? h("span", {}, ` · ${lv.alive.length} alive: ${lv.alive.join(", ")}`) : null);
-  const strip = maps.length ? h("div", { class: "mc-maps" }, maps.map((id) => h("button", { class: "mc-map" + (id === cur ? " cur" : ""), title: `Play ${MC_MAP_NAMES[id] || id} next`,
-    onclick: () => appOp({ op: "arena_map", app: "minecraft", map: id }, `${MC_MAP_NAMES[id] || id} is up next`) },
-    h("img", { src: `/api/admin/mc/mapimg?id=${id}`, alt: "", loading: "lazy" }), h("span", {}, MC_MAP_NAMES[id] || id), id === cur ? h("em", {}, "now") : null))) : null;
+  const strip = maps.length ? h("div", { class: "mc-maps" }, maps.map((m) => h("button", { class: "mc-map" + (m.id === cur ? " cur" : ""), title: `${m.tagline || m.title} · click to play it next`,
+    onclick: () => appOp({ op: "arena_map", app: "minecraft", map: m.id }, `${m.title} is up next`) },
+    h("img", { src: `/api/admin/mc/mapimg?id=${m.id}`, alt: "", loading: "lazy" }), h("span", {}, m.title),
+    m.id === cur ? h("em", {}, "now") : m.crumble ? h("em", { class: "crumble" }, "crumbles") : null))) : null;
   const top = ar.top || [];
   const podium = top.length ? h("div", { class: "mc-podium" }, [1, 0, 2].map((i) => top[i]
     ? h("div", { class: `mc-pod p${i + 1}` }, mcHead(a.hub, top[i].name, null, i === 0 ? 44 : 34), h("b", {}, top[i].name), h("small", {}, `${top[i].wins} win${top[i].wins === 1 ? "" : "s"}`), h("div", { class: "mc-step" }, `${i + 1}`))

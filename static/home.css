@@ -242,6 +242,7 @@ input.mc-toggle[type=checkbox]:focus-visible { outline: 2px solid var(--accent);
 .mc-map:hover img { transform: scale(1.85); }
 .mc-map span { position: absolute; left: 0; right: 0; bottom: 0; padding: 14px 8px 5px; font-size: 12px; font-weight: 600; color: #fff; text-align: left; background: linear-gradient(transparent, rgb(0 0 0 / .65)); }
 .mc-map em { position: absolute; top: 6px; left: 6px; font-style: normal; font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; color: #fff; background: var(--crit); padding: 2px 6px; border-radius: 6px; }
+.mc-map em.crumble { background: #2a7fb8; }
 .mc-map.cur { box-shadow: 0 0 0 2px var(--crit); border-color: transparent; }
 .mc-podium { display: flex; justify-content: center; align-items: flex-end; gap: 10px; padding-top: 6px; }
 .mc-pod { display: flex; flex-direction: column; align-items: center; gap: 4px; width: 104px; text-align: center; }
