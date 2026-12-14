@@ -287,20 +287,23 @@ def set_mc_whitelist(on):
         f.write(s)
 
 
-# ------------------------------------------------------------------ Minecraft worlds
-# Every folder in data/ with a level.dat is a world; the server plays the one named by LEVEL in
-# compose.yml (level-name). Switching or creating one stops the server cleanly (save, then stop
-# with time to write), rewrites the environment, swaps BlueMap's map configs so the web map shows
-# the world being played, and starts it again. Settings that are server-wide in Minecraft but
-# belong to a world here (game mode, hardcore) are kept per world and applied on switch.
+# ------------------------------------------------------------------ Minecraft worlds (the Hub plugin)
+# One server, several worlds side by side: the lobby everyone arrives in, the survival world (the
+# server's main world, with its nether and end), the PvP arena and any world made here. The Hub
+# plugin owns them: each world group has its own inventories, each world an access list and an
+# "always on". The plugin writes its state to plugins/Hub/*.json; changes go to it over RCON.
 MC_DIR = os.path.join(APPS_ROOT, "minecraft")
 MC_DATA = os.path.join(MC_DIR, "data")
-MC_WORLDS_FILE = os.path.join(DATA, "mc-worlds.json")   # name -> {mode, hardcore, type, seed, created}
-MC_WORLD_JOB = {"running": False, "msg": "", "error": "", "t": 0}
-MC_WORLD_TYPES = {"normal": "minecraft:normal", "flat": "minecraft:flat", "large_biomes": "minecraft:large_biomes", "amplified": "minecraft:amplified"}
+HUB_DIR = os.path.join(MC_DATA, "plugins", "Hub")
+MC_DIMS = os.path.join(MC_DATA, "world", "dimensions", "minecraft")   # Paper 26 keeps every world here
+MC_WORLD_TYPES = ("normal", "flat", "large_biomes", "amplified", "void")
 MC_MODES = ("survival", "creative", "adventure")
-MC_NOT_WORLDS = {"plugins", "config", "logs", "cache", "libraries", "versions", "bluemap", "crash-reports", ".cache", "bundler"}
 MC_WORLD_NAME = re.compile(r"[A-Za-z0-9_-]{1,32}")
+MC_NAME = re.compile(r"\.?\w{3,16}")                     # Java names; Bedrock ones get a "." in front
+MC_SKINS_FILE = os.path.join(DATA, "mc-skins.json")
+MC_HEADS = os.path.join(DATA, "mc-heads")
+MC_MAPS = os.path.join(DATA, "mc-maps")                  # pictures of the arena maps (the plugin's renderer)
+KIND_ORDER = {"lobby": 0, "survival": 1, "arena": 2, "custom": 3}
 
 
 def compose_env(path, key, value):
@@ -323,20 +326,6 @@ def compose_env(path, key, value):
         f.write(s)
 
 
-def mc_level():
-    """The world the server plays: LEVEL in compose.yml, else level-name, else "world"."""
-    try:
-        with open(os.path.join(MC_DIR, "compose.yml")) as f:
-            m = re.search(r"^\s*LEVEL:\s*\"?([^\"\s#]+)", f.read(), re.M)
-        if m:
-            return m.group(1)
-        with open(os.path.join(MC_DATA, "server.properties")) as f:
-            m = re.search(r"^level-name=(.+)$", f.read(), re.M)
-        return m.group(1).strip() if m else "world"
-    except OSError:
-        return "world"
-
-
 def _dir_size(p):
     n = 0
     for root, _, files in os.walk(p):
@@ -348,200 +337,122 @@ def _dir_size(p):
     return n
 
 
-def mc_worlds():
-    meta = read_json_file(MC_WORLDS_FILE, {})
-    active = mc_level()
+def hub_cfg():
+    return read_json_file(os.path.join(HUB_DIR, "worlds.json"), {}) or {}
 
+
+def hub_live():
+    live = read_json_file(os.path.join(HUB_DIR, "hub.json"), None)
+    return live if live and time.time() - live.get("t", 0) < 30 else None
+
+
+def mc_world_dirs(name, kind):
+    return [os.path.join(MC_DIMS, d) for d in (("overworld", "the_nether", "the_end") if kind == "survival" else (name.lower(),))]
+
+
+def mc_sizes(cfg):
     def get():
-        out = []
-        try:
-            names = os.listdir(MC_DATA)
-        except OSError:
-            return out
-        for n in sorted(names):
-            p = os.path.join(MC_DATA, n)
-            if n in MC_NOT_WORLDS or not os.path.isfile(os.path.join(p, "level.dat")):
-                continue
-            out.append({"name": n, "size": _dir_size(p), "played": os.path.getmtime(os.path.join(p, "level.dat"))})
-        return out
-    ws = [dict(w) for w in cached("mc_worlds", 120, get)]
-    for w in ws:
-        m = meta.get(w["name"]) or {}
-        w.update(active=w["name"] == active, mode=m.get("mode", "survival"), hardcore=bool(m.get("hardcore")),
-                 type=m.get("type"), seed=m.get("seed"), created=m.get("created"))
-    if not any(w["active"] for w in ws):   # chosen but not generated yet (the server is making it)
-        m = meta.get(active) or {}
-        ws.append({"name": active, "active": True, "new": True, "mode": m.get("mode", "survival"), "hardcore": bool(m.get("hardcore")),
-                   "type": m.get("type"), "seed": m.get("seed"), "created": m.get("created")})
-    return ws
+        return {n: sum(_dir_size(d) for d in mc_world_dirs(n, c.get("kind"))) for n, c in cfg.items()}
+    return cached("mc_sizes", 300, get)
 
 
-def _bluemap_switch(new):
-    """Only the played world's maps go in BlueMap's maps/ (it renders what's loaded); the others
-    wait in maps-off/. A world with no maps yet gets copies of the current ones, renamed."""
-    bm = os.path.join(MC_DATA, "plugins", "BlueMap")
-    on, off = os.path.join(bm, "maps"), os.path.join(bm, "maps-off")
-    if not os.path.isdir(on):
-        return
-    os.makedirs(off, exist_ok=True)
-    world_of = lambda p: (re.search(r'^\s*world:\s*"([^"]*)"', open(p).read(), re.M) or [None, None])[1]
-    templates = {}
-    for f in os.listdir(on):
-        p = os.path.join(on, f)
-        if f.endswith(".conf") and world_of(p) != new:
-            s = open(p).read()
-            dim = (re.search(r'^\s*dimension:\s*"([^"]*)"', s, re.M) or [None, "minecraft:overworld"])[1]
-            templates.setdefault(dim, s)
-            os.replace(p, os.path.join(off, f))
-    if any(world_of(os.path.join(on, f)) == new for f in os.listdir(on) if f.endswith(".conf")):
-        return
-    back = [f for f in os.listdir(off) if f.endswith(".conf") and world_of(os.path.join(off, f)) == new]
-    for f in back:
-        os.replace(os.path.join(off, f), os.path.join(on, f))
-    if back:
-        return
-    for dim, s in templates.items():
-        short = dim.split(":")[-1]
-        mid = new if short == "overworld" else f"{new}_{short}"
-        s = re.sub(r'^(\s*world:\s*)"[^"]*"', rf'\g<1>"{new}"', s, flags=re.M)
-        s = re.sub(r'^(\s*name:\s*)"[^"]*"', rf'\g<1>"{new} ({short})"', s, flags=re.M)
-        s = re.sub(r'^(\s*start-pos:).*$', r'\g<1> { x: 0, z: 0 }', s, flags=re.M)
-        with open(os.path.join(on, mid + ".conf"), "w") as f:
-            f.write(s)
+def hubctl(*args):
+    out = ANSI_RE.sub("", rcon("hubctl", *args)).strip()
+    if out.lower().startswith("error") or "Unknown or incomplete" in out or "Incorrect argument" in out:
+        raise RuntimeError(out.split(":", 1)[-1].strip() or out)
+    _CACHE.pop("mc_sizes", None)
+    return out
 
 
-def _mc_world_job(name, new=None, user="", ip=""):
-    """Switch to world `name` (creating it with the `new` settings if given). Runs in a thread."""
-    J = MC_WORLD_JOB
-    compose = os.path.join(MC_DIR, "compose.yml")
-    try:
-        meta = read_json_file(MC_WORLDS_FILE, {})
-        if new:
-            meta[name] = {**new, "created": time.time()}
-            write_json_file(MC_WORLDS_FILE, meta)
-        m = meta.get(name) or {}
-        running = (containers().get("minecraft") or {}).get("state") == "running"
-        if running:
-            J["msg"] = "Saving the world and stopping the server…"
-            try:
-                rcon("say", f"Switching to world {name}: the server restarts now")
-                rcon("save-all", "flush")
-            except (RuntimeError, subprocess.SubprocessError, OSError):
-                pass
-            docker("stop", "-t", "120", "minecraft", timeout=180)
-        J["msg"] = "Changing the world…"
-        bak = compose + f".bak-{datetime.now():%Y-%m-%d}"
-        if not os.path.exists(bak):   # the day's first version, not one an earlier switch wrote
-            shutil.copy2(compose, bak)
-        compose_env(compose, "LEVEL", name)
-        compose_env(compose, "MODE", m.get("mode", "survival"))
-        compose_env(compose, "HARDCORE", "true" if m.get("hardcore") else "false")
-        # generation settings only matter while the world is made; left out otherwise so they don't mislead
-        compose_env(compose, "SEED", new.get("seed") or None if new else None)
-        compose_env(compose, "LEVEL_TYPE", MC_WORLD_TYPES.get(new.get("type")) if new else None)
-        _bluemap_switch(name)
-        cfg = SETTINGS["always_on"].get("minecraft")
-        if isinstance(cfg, dict) and cfg.pop("area", None):
-            save_settings()   # that square belonged to the old world; the keeper loads the new spawn
-        J["msg"] = "Generating the new world…" if new else "Starting the server…"
-        p = subprocess.run(["docker", "compose", "up", "-d"], cwd=MC_DIR, capture_output=True, text=True, timeout=300)
-        if p.returncode != 0:
-            raise RuntimeError(p.stderr.strip()[-300:])
-        if SETTINGS["always_on"].get("minecraft"):
-            docker("update", "--restart", "always", "minecraft", timeout=30)
-        _CACHE.pop("containers", None)
-        for _ in range(120):   # wait (up to ~6 min) for players to be able to join
-            time.sleep(3)
-            if (mc_status() or {}).get("up"):
-                break
-            _CACHE.pop("mc", None)
-        log(user or "system", ip, "minecraft-world", ("create " if new else "switch ") + name)
-        J["msg"], J["error"] = (f"Created {name}" if new else f"Now playing {name}"), ""
-    except Exception as e:  # noqa
-        J["error"], J["msg"] = str(e)[:300], ""
-    finally:
-        _CACHE.pop("mc_worlds", None)
-        J["running"], J["t"] = False, time.time()
+def mc_hub():
+    """Worlds, who's where, server tick health and the arena, for the Minecraft card."""
+    cfg, live = hub_cfg(), hub_live()
+    if not cfg:
+        return None
+    lw = {w["name"]: w for w in (live or {}).get("worlds", [])}
+    sizes = mc_sizes(cfg)
+    worlds = []
+    for n, c in cfg.items():
+        w = {k: c.get(k) for k in ("name", "title", "kind", "mode", "type", "seed", "hardcore", "restricted", "alwaysOn", "created")}
+        w["allowed"] = list((c.get("allowed") or {}).values())
+        w["size"] = sizes.get(n)
+        l = lw.get(n) or {}
+        for k in ("loaded", "players", "chunks", "entities", "time", "storm", "thunder", "difficulty"):
+            if k in l:
+                w[k] = l[k]
+        worlds.append(w)
+    worlds.sort(key=lambda w: (KIND_ORDER.get(w["kind"], 9), w.get("created") or 0))
+    players = (live or {}).get("players", [])
+    skins = read_json_file(MC_SKINS_FILE, {})
+    changed = False
+    for p in players:
+        if p.get("skin") and skins.get(p["uuid"]) != p["skin"]:
+            skins[p["uuid"]] = p["skin"]
+            changed = True
+    if changed:
+        write_json_file(MC_SKINS_FILE, skins)
+    names = {}   # name -> uuid, for heads of people who aren't online
+    for p in players:
+        names[p["name"]] = p["uuid"]
+    for st in (read_json_file(os.path.join(HUB_DIR, "stats.json"), {}) or {}).get("players", {}).items():
+        names.setdefault(st[1].get("name"), st[0])
+    return {"live": bool(live), "tps": (live or {}).get("tps"), "mspt": (live or {}).get("mspt"),
+            "players": [{k: p.get(k) for k in ("name", "uuid", "world", "health")} for p in players],
+            "uuids": {n: u for n, u in names.items() if n and u in skins}, "worlds": worlds, "arena": mc_arena(),
+            "maps": sorted(f[:-4] for f in os.listdir(MC_MAPS) if f.endswith(".png")) if os.path.isdir(MC_MAPS) else []}
 
 
-def mc_world_start(name, new=None, user="", ip=""):
-    if MC_WORLD_JOB["running"]:
-        raise ValueError("a world change is already running")
-    exists = os.path.exists(os.path.join(MC_DATA, name))
-    if not MC_WORLD_NAME.fullmatch(name) or name in MC_NOT_WORLDS:
-        raise ValueError("World names are 1–32 letters, digits, - or _")
-    if new:
-        if exists or name == mc_level():   # (settings left by a create that was cut off don't count)
-            raise ValueError(f"There's already something called {name}")
-        if new.get("type") not in MC_WORLD_TYPES or new.get("mode") not in MC_MODES:
-            raise ValueError("unknown world type or game mode")
-        if len(new.get("seed") or "") > 64:
-            raise ValueError("the seed is too long")
-    else:
-        if not os.path.isfile(os.path.join(MC_DATA, name, "level.dat")):
-            raise ValueError("no such world")
-        if name == mc_level():
-            raise ValueError(f"{name} is already the world being played")
-    MC_WORLD_JOB.update(running=True, msg="Starting…", error="", t=time.time())
-    threading.Thread(target=_mc_world_job, args=(name, new, user, ip), daemon=True).start()
-
-
-def mc_world_settings(name, mode=None):
-    """Game mode of a world that isn't being played (they're applied when it is)."""
-    meta = read_json_file(MC_WORLDS_FILE, {})
-    m = meta.setdefault(name, {})
-    if mode is not None:
-        if mode not in MC_MODES:
-            raise ValueError("unknown game mode")
-        m["mode"] = mode
-    write_json_file(MC_WORLDS_FILE, meta)
+def mc_head(uuid):
+    """A player's face (with the hat layer) as a 64 x 64 PNG, from their skin; cached on disk."""
+    if not re.fullmatch(r"[0-9a-f-]{36}", uuid or ""):
+        raise ValueError("bad id")
+    url = read_json_file(MC_SKINS_FILE, {}).get(uuid)
+    if not url or not url.startswith(("http://textures.minecraft.net/", "https://textures.minecraft.net/")):
+        raise ValueError("no skin known")
+    os.makedirs(MC_HEADS, exist_ok=True)
+    key = re.sub(r"\W", "", url.rsplit("/", 1)[-1])[:80]
+    out = os.path.join(MC_HEADS, key + ".png")
+    if not os.path.exists(out):
+        import io, urllib.request
+        with urllib.request.urlopen(url.replace("http://", "https://"), timeout=10) as r:
+            skin = Image.open(io.BytesIO(r.read())).convert("RGBA")
+        face = skin.crop((8, 8, 16, 16))
+        if skin.size[1] >= 64 or skin.size[0] >= 64:
+            hat = skin.crop((40, 8, 48, 16))
+            face.alpha_composite(hat)
+        face.resize((64, 64), Image.NEAREST).save(out + ".part", "PNG")
+        os.replace(out + ".part", out)
+    with open(out, "rb") as f:
+        return f.read()
 
 
 def mc_world_delete(name):
-    """Copy the world to nas:/Backups/Apps/minecraft/deleted-worlds, then remove it and its map."""
-    if MC_WORLD_JOB["running"]:
-        raise ValueError("a world change is running")
-    p = os.path.join(MC_DATA, name)
-    if not MC_WORLD_NAME.fullmatch(name) or name in MC_NOT_WORLDS or not os.path.isfile(os.path.join(p, "level.dat")):
-        raise ValueError("no such world")
-    if name == mc_level():
-        raise ValueError("switch to another world before deleting this one")
+    """Unload it in the game, then copy its folder to nas:/Backups/Apps/minecraft/deleted-worlds and remove it."""
+    c = hub_cfg().get(name)
+    if not c or c.get("kind") != "custom":
+        raise ValueError("only worlds made here can be deleted")
+    hubctl("delete", name)
     folder = os.path.join(share_root("nas"), APP_BACKUP_DIR, "minecraft", "deleted-worlds")
     os.makedirs(folder, exist_ok=True)
     out = os.path.join(folder, f"{name}-{datetime.now():%Y-%m-%d-%H%M}.tar.gz")
-    with tarfile.open(out + ".part", "w:gz") as t:
-        t.add(p, arcname=name, filter=_tar_filter({"session.lock"}))
-    os.replace(out + ".part", out)
-    shutil.rmtree(p)
-    off = os.path.join(MC_DATA, "plugins", "BlueMap", "maps-off")
-    if os.path.isdir(off):
-        for f in os.listdir(off):
-            fp = os.path.join(off, f)
-            if f.endswith(".conf") and re.search(rf'^\s*world:\s*"{re.escape(name)}"', open(fp).read(), re.M):
-                os.remove(fp)
-                tiles = os.path.join(MC_DATA, "bluemap", "web", "maps", f[:-5])
-                if os.path.isdir(tiles):
-                    shutil.rmtree(tiles, ignore_errors=True)
-    meta = read_json_file(MC_WORLDS_FILE, {})
-    if meta.pop(name, None) is not None:
-        write_json_file(MC_WORLDS_FILE, meta)
-    _CACHE.pop("mc_worlds", None)
+    for d in mc_world_dirs(name, "custom"):
+        if os.path.isdir(d):
+            with tarfile.open(out + ".part", "w:gz") as t:
+                t.add(d, arcname=name)
+            os.replace(out + ".part", out)
+            shutil.rmtree(d)
     USAGE_CACHE.pop("nas", None)
     return out
 
 
-
-ARENA_DIR = os.path.join(MC_DATA, "plugins", "ArenaPvP")
-
-
 def mc_arena():
-    """The PvP arena plugin's leaderboard and live round state (its own JSON files), or None."""
-    st = read_json_file(os.path.join(ARENA_DIR, "stats.json"), None)
-    live = read_json_file(os.path.join(ARENA_DIR, "live.json"), None)
+    """The arena's leaderboard and live round state (the plugin's own JSON files), or None."""
+    st = read_json_file(os.path.join(HUB_DIR, "stats.json"), None)
+    live = read_json_file(os.path.join(HUB_DIR, "live.json"), None)
     if not st and not live:
         return None
     players = sorted((st or {}).get("players", {}).values(), key=lambda p: (-p.get("wins", 0), -(p.get("kills", 0) / max(1, p.get("deaths", 0)))))
-    fresh = live if live and time.time() - live.get("t", 0) < 30 and mc_level() == "PvP" else None
+    fresh = live if live and time.time() - live.get("t", 0) < 30 else None
     return {"rounds": (st or {}).get("rounds", 0), "live": fresh,
             "top": [{k: p.get(k, 0) for k in ("name", "wins", "losses", "kills", "deaths", "streak", "best", "rounds")} for p in players[:10]]}
 
@@ -589,12 +500,6 @@ def apps_status(detail=False):
         if key == "minecraft" and it["state"] == "running":
             it["mc"] = mc_status()
             if detail:
-                try:
-                    it["forceloaded"] = len(mc_forceloaded())
-                    cfg = SETTINGS["always_on"].get("minecraft")
-                    it["keep_area"] = cfg.get("area") if isinstance(cfg, dict) else None
-                except Exception:  # noqa
-                    pass
                 it["whitelist_on"] = mc_whitelist_on()
                 try:
                     wl = rcon("whitelist", "list")
@@ -603,10 +508,8 @@ def apps_status(detail=False):
                 except Exception:  # noqa
                     it["whitelist"] = None
         if key == "minecraft" and detail:
-            it["worlds"] = mc_worlds()
-            it["world_job"] = dict(MC_WORLD_JOB)
+            it["hub"] = mc_hub()
             it["world_types"] = list(MC_WORLD_TYPES)
-            it["arena"] = mc_arena()
         if key == "vaultwarden":
             it["signups"] = vault_signups()
         out.append(it)
@@ -724,58 +627,8 @@ def apps_loop():
         time.sleep(300)
 
 
-# Minecraft "always on": the container is kept running, and since 1.21.9 the world loads no chunks
-# at all while nobody is online, so a square around world spawn is force-loaded (as spawn chunks used
-# to be). Chunks force-loaded by hand in the game stay loaded as they always do.
-KEEP_RADIUS = 2   # chunks around the spawn chunk: 5 x 5, the old default spawn chunk area
-
-
-def mc_spawn():
-    """World spawn (x, z) from level.dat: the "spawn" compound's "pos" int array (1.21.9+), else
-    the older SpawnX / SpawnZ ints."""
-    import gzip
-    with gzip.open(os.path.join(APPS_ROOT, "minecraft", "data", mc_level(), "level.dat")) as f:
-        d = f.read()
-    i = d.find(b"\x0a\x00\x05spawn")
-    j = d.find(b"\x0b\x00\x03pos", i) if i >= 0 else -1
-    if j >= 0 and struct.unpack(">i", d[j + 6:j + 10])[0] == 3:
-        x, _, z = struct.unpack(">3i", d[j + 10:j + 22])
-        return x, z
-    out = []
-    for k in (b"SpawnX", b"SpawnZ"):
-        j = d.find(b"\x03\x00\x06" + k)
-        out.append(struct.unpack(">i", d[j + 9:j + 13])[0] if j >= 0 else 0)
-    return tuple(out)
-
-
-def keep_area():
-    x, z = mc_spawn()
-    cx, cz, r = x >> 4, z >> 4, KEEP_RADIUS
-    return [(cx - r) * 16, (cz - r) * 16, (cx + r) * 16 + 15, (cz + r) * 16 + 15]
-
-
-def mc_forceloaded():
-    """Chunks force-loaded in the overworld, as [x, z] chunk coordinates."""
-    out = ANSI_RE.sub("", rcon("forceload", "query"))
-    return [[int(a), int(b)] for a, b in re.findall(r"\[(-?\d+),\s*(-?\d+)\]", out.split(":", 1)[-1])]
-
-
-def mc_keep_loaded():
-    """Make sure the spawn square is force-loaded (and move it if the world spawn moved)."""
-    cfg = SETTINGS["always_on"].get("minecraft")
-    cfg = cfg if isinstance(cfg, dict) else {"on": True}   # older settings stored plain True
-    area = keep_area()
-    old = cfg.get("area")
-    if old and old != area:
-        rcon("forceload remove " + " ".join(map(str, old)))
-    if "is not marked" in ANSI_RE.sub("", rcon(f"forceload query {area[0] + 8 + KEEP_RADIUS * 16} {area[1] + 8 + KEEP_RADIUS * 16}")) or old != area:
-        rcon("forceload add " + " ".join(map(str, area)))
-    if old != area:
-        cfg["area"] = area
-        SETTINGS["always_on"]["minecraft"] = cfg
-        save_settings()
-
-
+# "Always on" keeps an app's container running (and starting with the Pi). For Minecraft that's on
+# when any world is "always on"; which chunks stay loaded is the Hub plugin's business, per world.
 def set_always_on(app, on):
     running = (containers().get(app) or {}).get("state") == "running"
     if on:
@@ -784,25 +637,22 @@ def set_always_on(app, on):
         docker("update", "--restart", "always", app, timeout=30)
         if not running:
             docker("start", app, timeout=120)
-        elif app == "minecraft":
-            try:
-                mc_keep_loaded()
-            except (RuntimeError, subprocess.SubprocessError, OSError):
-                pass   # still starting up: the keeper does it within a minute
     else:
-        cfg = SETTINGS["always_on"].pop(app, None) or {}
+        SETTINGS["always_on"].pop(app, None)
         save_settings()
         docker("update", "--restart", "unless-stopped", app, timeout=30)
-        if app == "minecraft" and running and isinstance(cfg, dict) and cfg.get("area"):
-            try:
-                rcon("forceload remove " + " ".join(map(str, cfg["area"])))
-            except (RuntimeError, subprocess.SubprocessError, OSError):
-                pass
+
+
+def mc_sync_always_on():
+    """Minecraft's container is "always on" exactly when some world is."""
+    want = any(c.get("alwaysOn") for c in hub_cfg().values())
+    if want != bool(SETTINGS["always_on"].get("minecraft")):
+        set_always_on("minecraft", want)
 
 
 def keeper_loop():
     """Apps marked "always on": put back the restart policy (a `docker compose up` resets it to the
-    compose file's), start the container if it stopped, and keep Minecraft's spawn square loaded."""
+    compose file's) and start the container if it stopped."""
     time.sleep(60)
     while True:
         try:
@@ -821,8 +671,6 @@ def keeper_loop():
                             docker("start", app, timeout=120)
                             _CACHE.pop("containers", None)
                             log("system", "", "app-keeper", f"{app} was {c['state']}, started it")
-                        elif app == "minecraft" and c["state"] == "running" and (mc_status() or {}).get("up"):
-                            mc_keep_loaded()
                     except (RuntimeError, subprocess.SubprocessError, OSError) as e:
                         print(f"[nas-web] keeper {app}: {e}", flush=True)
         except Exception as e:  # noqa
@@ -933,6 +781,28 @@ class HomeHandler:
         except (RuntimeError, subprocess.SubprocessError, OSError) as e:
             self.err(500, str(e))
 
+    def send_png(self, data, max_age=3600):
+        self.send_response(200)
+        self.send_header("Content-Type", "image/png")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", f"private, max-age={max_age}")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def get_admin_mc_head(self):
+        try:
+            self.send_png(mc_head(self.query().get("u", "")), 86400)
+        except Exception as e:  # noqa
+            self.err(404, str(e)[:100])
+
+    def get_admin_mc_mapimg(self):
+        mid = self.query().get("id", "")
+        p = os.path.join(MC_MAPS, mid + ".png")
+        if not re.fullmatch(r"[a-z0-9_-]{1,32}", mid) or not os.path.isfile(p):
+            return self.err(404, "no such map")
+        with open(p, "rb") as f:
+            self.send_png(f.read(), 86400)
+
     def get_admin_apps(self):
         self.send_json({**apps_status(detail=True), "mc_unlocked": bool(self.sess and self.sess.get("mc_console"))})
 
@@ -979,33 +849,55 @@ class HomeHandler:
                 log(self.user, self.ip, "minecraft-whitelist", f"{op[10:]} {name}")
                 if "not exist" in msg.lower() or "couldn't" in msg.lower():
                     return self.err(400, msg)
-            elif op == "world_switch" and app == "minecraft":
-                try:
-                    mc_world_start(str(d.get("name") or ""), user=self.user, ip=self.ip)
-                except ValueError as e:
-                    return self.err(400, str(e))
-            elif op == "world_create" and app == "minecraft":
-                new = {"type": str(d.get("type") or "normal"), "mode": str(d.get("mode") or "survival"),
-                       "hardcore": bool(d.get("hardcore")), "seed": str(d.get("seed") or "").strip()}
-                try:
-                    mc_world_start(str(d.get("name") or "").strip(), new=new, user=self.user, ip=self.ip)
-                except ValueError as e:
-                    return self.err(400, str(e))
-            elif op == "world_mode" and app == "minecraft":
+            elif op == "arena_map" and app == "minecraft":
+                mid = str(d.get("map") or "")
+                if not re.fullmatch(r"[a-z0-9_-]{1,32}", mid):
+                    return self.err(400, "unknown map")
+                out = ANSI_RE.sub("", rcon("pvp", "map", mid))
+                if "next map" not in out:
+                    return self.err(400, out.strip() or "unknown map")
+                log(self.user, self.ip, "minecraft-arena", f"next map {mid}")
+            elif op.startswith("world_") and app == "minecraft":
                 name = str(d.get("name") or "")
-                try:
-                    if name == mc_level():
-                        return self.err(400, "change the played world's mode in the game (/defaultgamemode), or switch away first")
-                    mc_world_settings(name, mode=str(d.get("mode") or ""))
-                except ValueError as e:
-                    return self.err(400, str(e))
-                _CACHE.pop("mc_worlds", None)
-            elif op == "world_delete" and app == "minecraft":
-                try:
-                    out = mc_world_delete(str(d.get("name") or ""))
-                except ValueError as e:
-                    return self.err(400, str(e))
-                log(self.user, self.ip, "minecraft-world", f"delete {d.get('name')} (copy in {os.path.basename(out)})")
+                cfg = hub_cfg()
+                if op != "world_create" and name not in cfg:
+                    return self.err(404, "no such world")
+                if op == "world_access":
+                    hubctl("access", name, "invite" if d.get("invite") else "open")
+                elif op in ("world_allow", "world_disallow"):
+                    who = str(d.get("player") or "").strip()
+                    if not MC_NAME.fullmatch(who):
+                        return self.err(400, "Minecraft names are 3–16 letters, digits or _")
+                    hubctl("allow" if op == "world_allow" else "disallow", name, who)
+                elif op == "world_alwayson":
+                    hubctl("alwayson", name, "on" if d.get("on") else "off")
+                    mc_sync_always_on()
+                elif op == "world_title":
+                    title = " ".join(str(d.get("title") or "").split())[:32]
+                    if not title:
+                        return self.err(400, "give it a name")
+                    hubctl("title", name, title)
+                elif op == "world_create":
+                    name = name.strip()
+                    typ, mode, seed = str(d.get("type") or "normal"), str(d.get("mode") or "survival"), str(d.get("seed") or "").strip()
+                    if not MC_WORLD_NAME.fullmatch(name) or name.lower() in {k.lower() for k in cfg} | {"world", "world_nether", "world_the_end"}:
+                        return self.err(400, "Pick another name: 1–32 letters, digits, - or _")
+                    if typ not in MC_WORLD_TYPES or mode not in MC_MODES or len(seed) > 64 or any(ch in seed for ch in "\r\n\0"):
+                        return self.err(400, "unknown world type or game mode")
+                    hubctl("create", name, typ, mode, *(["hardcore"] if d.get("hardcore") else []), *([seed] if seed else []))
+                    title = " ".join(str(d.get("title") or "").split())[:32]
+                    if title and title != name:
+                        hubctl("title", name, title)
+                elif op == "world_delete":
+                    try:
+                        out = mc_world_delete(name)
+                    except ValueError as e:
+                        return self.err(400, str(e))
+                    log(self.user, self.ip, "minecraft-world", f"delete {name} (copy in {os.path.basename(out)})")
+                else:
+                    return self.err(400, "unknown op")
+                if op != "world_delete":
+                    log(self.user, self.ip, "minecraft-world", f"{op[6:]} {name} {d.get('player') or d.get('on', '') or ''}".strip())
             elif op == "op" and app == "minecraft":
                 name = str(d.get("name") or "").strip()
                 if not re.fullmatch(r"\w{3,16}", name):

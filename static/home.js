@@ -354,107 +354,194 @@ function appCard(a) {
       a.lan ? urlRow("At home", a.lan) : null,
       h("p", { class: "small muted", style: "margin:0" }, "The first visit asks you to create the owner account. Smart devices on your Wi-Fi are discovered automatically; the Home Assistant phone app works with the address above.")];
   } else if (a.id === "minecraft") {
-    const mc = a.mc || {};
-    const wl = a.whitelist || [];
-    const inp = h("input", { class: "input", placeholder: "Minecraft name", maxlength: 16, style: "max-width:220px" });
-    const add = () => { const n = inp.value.trim(); if (n) appOp({ op: "whitelist_add", app: a.id, name: n }, `${n} can join now`).then(() => { inp.value = ""; }); };
-    inp.addEventListener("keydown", (e) => { if (e.key === "Enter") add(); });
-    body = [
-      a.state === "running" ? h("div", { class: "hm-stats" }, stat("Players", mc.up ? `${mc.online}` : "—", mc.up ? ` / ${mc.max}` : "", mc.names?.length ? mc.names.join(", ") : mc.up ? "nobody right now" : "starting…"), stat("Version", mc.version || "—")) : null,
-      h("div", { class: "grid g2 tight" }, a.address ? urlRow("Join over Tailscale", a.address) : null, a.lan_address ? urlRow("Join at home", a.lan_address) : null),
-      a.map ? h("div", { class: "hm-row" }, urlRow("World map", a.map), h("a", { class: "btn", href: a.map, target: "_blank", rel: "noopener" }, "Open map", icon("ext"))) : null,
-      h("div", {}, h("b", { class: "small" }, "Who can join"),
-        h("label", { class: "check", style: "margin:6px 0" }, h("input", { type: "checkbox", checked: a.whitelist_on !== false, onchange: async (e) => {
-          const on = e.target.checked;
-          if (!on && (await modal({ title: "Let anyone join?", body: "Anyone who can reach the server (your home Wi-Fi or your Tailscale network) can join, not only the people on the list. Takes effect right away, no restart.", confirm: "Turn off whitelist", danger: true })) == null) { e.target.checked = true; return; }
-          appOp({ op: "whitelist", app: a.id, on }, on ? "Whitelist on: only listed players can join" : "Whitelist off: anyone can join");
-        } }), h("b", {}, "Whitelist"), " — only people on the list can join"),
-        h("div", { class: "small muted" }, a.whitelist_on === false
-          ? h("span", { style: "color:var(--warn)" }, "Off: anyone on your Wi-Fi or Tailscale network can join. The list below is kept for when you turn it back on.")
-          : "Only people on this list. Friends also need to be on your Tailscale network (share the Pi with them in the Tailscale admin page). Turning it on kicks anyone online who isn't listed."),
-        h("div", { class: "hm-chips", style: `margin:8px 0${a.whitelist_on === false ? ";opacity:.55" : ""}` }, wl.length ? wl.map((n) => h("span", { class: "hm-chip" }, icon("users"), n,
-          h("button", { class: "x", "aria-label": `Remove ${n}`, onclick: () => appOp({ op: "whitelist_remove", app: a.id, name: n }, `${n} removed`) }, icon("x")))) : h("span", { class: "small muted" }, "Nobody yet — add your own name first.")),
-        h("div", { class: "hm-row" }, inp, h("button", { class: "btn", onclick: add }, icon("plus"), "Add player"))),
-      h("div", {}, h("label", { class: "check" }, h("input", { type: "checkbox", checked: !!a.always_on, onchange: (e) => appOp({ op: "always_on", app: a.id, on: e.target.checked }, e.target.checked ? "Minecraft stays on, world keeps running" : "Always on turned off") }),
-          h("b", {}, "Always on"), " — keep the world running with nobody online"),
-        h("div", { class: "small muted", style: "margin-left:26px" },
-          a.always_on ? `The chunks around spawn (5 × 5) stay loaded${a.forceloaded ? ` · ${plural(a.forceloaded, "force-loaded chunk")} in all, counting ones you added with /forceload` : ""}. The server starts with the Pi and comes back if it stops or crashes.`
-            : `With nobody online the world stands still: no chunks are loaded, so farms and furnaces stop${a.forceloaded ? ` (except ${plural(a.forceloaded, "chunk")} added with /forceload)` : ""}.`)),
-      mcArenaBlock(a),
-      a.worlds ? mcWorldsBlock(a) : null,
-      mcConsoleBlock(a)];
+    body = [mcTop(a), a.hub ? mcWorlds(a) : h("p", { class: "small muted", style: "margin:0" }, "The worlds show up here once the server and its Hub plugin are running."), mcConsoleBlock(a)];
   }
   return h("div", { class: "card panel hm-appcard" }, head, h("div", { class: "grid", style: "gap:12px" }, body), h("div", { class: "hm-foot" }, bk, appCtl(a)));
 }
-// The PvP arena (plugin): what's happening now and the leaderboard.
-function mcArenaBlock(a) {
-  const ar = a.arena;
-  if (!ar || (!ar.live && !ar.top.length)) return null;
-  const lv = ar.live;
-  const phase = { waiting: "Waiting for players", building: "Building the next map", countdown: "Picking kits", fight: lv && lv.sudden ? "Sudden death!" : "Fighting", ending: "Round over" };
-  const now = lv ? h("div", { class: "small", style: "margin:4px 0 8px" }, h("b", {}, `Round ${lv.round}`), ` on ${lv.map} · `,
-    h("span", { style: lv.phase === "fight" ? "color:var(--crit)" : "" }, phase[lv.phase] || lv.phase),
-    lv.phase === "fight" || lv.phase === "countdown" ? ` · ${lv.alive.length} alive: ${lv.alive.join(", ")}` : lv.players.length ? ` · ${lv.players.join(", ")} online` : "") : null;
-  const kd = (p) => (p.deaths ? p.kills / p.deaths : p.kills).toFixed(2);
-  return h("div", {}, h("b", { class: "small" }, "PvP arena"), h("span", { class: "small muted" }, ` · ${plural(ar.rounds, "round")} played`), now,
-    ar.top.length ? h("div", { class: "scroll" }, h("table", { class: "tbl" },
-      h("tr", {}, ["#", "Player", "Wins", "Losses", "Kills", "Deaths", "K/D", "Streak", "Best"].map((t) => h("th", {}, t))),
-      ar.top.map((p, i) => h("tr", {}, h("td", {}, i === 0 && p.wins ? "🏆" : `${i + 1}`), h("td", {}, h("b", {}, p.name)), h("td", {}, `${p.wins}`), h("td", {}, `${p.losses}`),
-        h("td", {}, `${p.kills}`), h("td", {}, `${p.deaths}`), h("td", {}, kd(p)), h("td", {}, `${p.streak}`), h("td", {}, `${p.best}`))))) : null);
+// ---------------------------------------------------------------- Minecraft: server strip, world tiles, arena
+const MCW = {
+  lobby: { glyph: "✦", sub: "Where everyone arrives · gates to every world" },
+  survival: { glyph: "🌲", sub: "The main world, with its nether and end" },
+  arena: { glyph: "⚔️", sub: "Last one standing · kits · three maps" },
+  custom: { glyph: "✨", sub: "" },
+};
+const MC_TYPE_NAMES = { normal: "Normal", flat: "Superflat", large_biomes: "Large biomes", amplified: "Amplified", void: "Void (empty)" };
+const MC_MODE_NAMES = { survival: "Survival", creative: "Creative", adventure: "Adventure" };
+const MC_MAP_NAMES = { colosseum: "Colosseum", ruins: "Overgrown Ruins", skylands: "Skylands" };
+function mcHead(hub, name, uuid, size = 22) {
+  const u = uuid || ((hub && hub.uuids) || {})[name];
+  const hue = [...(name || "?")].reduce((s, c) => s + c.charCodeAt(0), 0) * 47 % 360;
+  const fb = h("span", { class: "mc-head mc-head-fb", style: `width:${size}px;height:${size}px;font-size:${Math.round(size * .55)}px;background:hsl(${hue} 42% 44%)` },
+    (name || "?").replace(/^\./, "").charAt(0).toUpperCase());
+  if (!u) return fb;
+  const img = h("img", { class: "mc-head", src: `/api/admin/mc/head?u=${u}`, width: size, height: size, alt: "", loading: "lazy" });
+  img.onerror = () => img.replaceWith(fb);
+  return img;
 }
-// Minecraft worlds: which one the server plays, switching between them, making new ones.
-const MC_TYPES = { normal: "Default", flat: "Superflat", large_biomes: "Large biomes", amplified: "Amplified" };
-const MC_MODES = { survival: "Survival", creative: "Creative", adventure: "Adventure" };
-let mcWorldPoll = 0;
-function mcWorldsBlock(a) {
-  const ws = a.worlds || [], job = a.world_job || {};
-  clearTimeout(mcWorldPoll);
-  if (job.running) mcWorldPoll = setTimeout(() => { if (location.hash.includes("apps")) loadApps(); }, 2500);
-  const online = (a.mc && a.mc.online) || 0;
-  const switchTo = async (w) => {
-    if ((await modal({ title: `Play ${w.name}?`, body: `The server saves and restarts with ${w.name}${online ? ` — the ${plural(online, "player")} online get disconnected for a minute or two` : ""}. The other world stays as it is, ready to switch back.`, confirm: "Switch" })) == null) return;
-    appOp({ op: "world_switch", app: a.id, name: w.name }, `Switching to ${w.name}…`);
+function mcTop(a) {
+  const mc = a.mc || {}, hub = a.hub || {}, ws = hub.worlds || [];
+  const wof = (n) => ws.find((w) => w.name === n) || { title: n, kind: "custom" };
+  const tps = hub.tps;
+  return h("div", { class: "grid", style: "gap:10px" },
+    h("div", { class: "mc-online" },
+      h("div", { class: "mc-online-n" }, h("b", {}, mc.up ? `${mc.online}` : "—"), h("small", { class: "muted" }, mc.up ? ` / ${mc.max} online` : " offline")),
+      h("div", { class: "mc-faces" }, (hub.players || []).length ? hub.players.map((p) => h("span", { class: "mc-face-chip k-" + wof(p.world).kind, title: `${p.name} · ${wof(p.world).title} · ❤ ${(p.health || 0) / 2}` },
+        mcHead(hub, p.name, p.uuid, 22), h("span", {}, p.name), h("i", {}, wof(p.world).title)))
+        : h("span", { class: "small muted" }, mc.up ? "Nobody's on right now" : "")),
+      h("span", { class: "grow" }),
+      tps != null ? h("span", { class: "mc-tps " + (tps >= 19 ? "ok" : tps >= 15 ? "meh" : "bad"), title: `Server ticks per second (20 is perfect) · ${hub.mspt} ms of work per tick` }, h("i"), `${tps.toFixed(1)} TPS`) : null,
+      mc.version ? h("span", { class: "mc-ver" }, mc.version) : null),
+    h("div", { class: "grid g2 tight" }, a.address ? urlRow("Join over Tailscale", a.address) : null, a.lan_address ? urlRow("Join at home", a.lan_address) : null),
+    a.map ? h("div", { class: "hm-row" }, urlRow("World map", a.map), h("a", { class: "btn", href: a.map, target: "_blank", rel: "noopener" }, "Open map", icon("ext"))) : null);
+}
+// The tile's banner is that world's sky right now: day, dusk, night or dawn, the sun or moon on
+// its arc, rain when it's raining.
+function mcSky(w, kids) {
+  const t = (((w.time ?? 6000) % 24000) + 24000) % 24000;
+  let top = "#4f9fe8", bot = "#bfe3ff", night = false;
+  if (t >= 11600 && t < 13300) { top = "#3e4590"; bot = "#ff9f63"; }
+  else if (t >= 13300 && t < 22300) { top = "#060a22"; bot = "#1d2858"; night = true; }
+  else if (t >= 22300 && t < 23400) { top = "#5e67b8"; bot = "#ffb0a0"; }
+  const sun = !night && !(t >= 12900 && t < 23000);
+  const f = sun ? ((t + 700) % 24000) / 13400 : (t - 12900) / 10100;
+  const k = Math.min(1, Math.max(0, f));
+  const hrs = Math.floor((t / 1000 + 6) % 24), mins = Math.floor((t % 1000) * .06);
+  const clock = `${sun ? "☀" : "☾"} ${String(hrs).padStart(2, "0")}:${String(mins).padStart(2, "0")}${w.thunder ? " ⛈" : w.storm ? " 🌧" : ""}`;
+  return h("div", { class: "mcw-sky" + (night ? " night" : "") + (w.storm ? " storm" : "") + (w.thunder ? " thunder" : ""), style: `background:linear-gradient(170deg, ${top}, ${bot})` },
+    h("span", { class: sun ? "mcw-sun" : "mcw-moon", style: `left:${6 + k * 82}%;top:${62 - Math.sin(k * Math.PI) * 50}%` }),
+    h("span", { class: "mcw-clock", title: "Time and weather in this world right now" }, clock), kids);
+}
+function mcWorlds(a) {
+  const hub = a.hub;
+  return h("div", {},
+    h("div", { class: "hm-row", style: "margin-bottom:8px" }, h("b", { class: "small" }, "Worlds"),
+      h("span", { class: "small muted" }, " · everyone arrives in the lobby; each world keeps its own inventories, ender chests and XP")),
+    h("div", { class: "mcw-grid" }, hub.worlds.map((w) => mcWorldTile(a, w)),
+      h("button", { class: "mcw mcw-new", onclick: () => mcNewWorld(a) }, h("span", { class: "mcw-plus" }, icon("plus")), h("b", {}, "New world"),
+        h("small", {}, "Creative, superflat, void, a fresh survival… it gets its own gate in the lobby menu"))));
+}
+function mcChip(ic, text, title) { return text == null ? null : h("span", { class: "mcw-chip", title: title || "" }, icon(ic), text); }
+function mcWorldTile(a, w) {
+  const hub = a.hub, meta = MCW[w.kind] || MCW.custom, here = w.players || [];
+  const sub = w.kind === "custom" ? [MC_MODE_NAMES[w.mode] || w.mode, w.hardcore ? "hardcore" : null, (MC_TYPE_NAMES[w.type] || w.type).toLowerCase(), w.seed ? `seed ${w.seed}` : null].filter(Boolean).join(" · ") : meta.sub;
+  const rename = w.kind === "lobby" ? null : h("button", { class: "mcw-edit", "aria-label": `Rename ${w.title}`, onclick: async () => {
+    const v = await modal({ title: `Rename ${w.title}`, body: "The name players see on the gates, the menu and their sidebar.", input: w.title, confirm: "Rename" });
+    if (v && v !== w.title) appOp({ op: "world_title", app: "minecraft", name: w.name, title: v }, `Renamed to ${v}`);
+  } }, icon("edit"));
+  const sky = mcSky(w, [
+    h("div", { class: "mcw-title" }, h("span", { class: "mcw-glyph" }, meta.glyph),
+      h("div", {}, h("div", { class: "hm-row", style: "gap:6px;flex-wrap:nowrap" }, h("b", {}, w.title), rename), h("small", {}, sub))),
+    h("div", { class: "mcw-who" }, here.length ? [h("span", { class: "mcw-heads" }, here.slice(0, 8).map((n) => mcHead(hub, n, null, 24))), h("small", {}, `${here.length} here`)]
+      : h("small", {}, w.loaded === false ? "not loaded" : "nobody here")),
+  ]);
+  const chips = h("div", { class: "mcw-chips" }, mcChip("drive", w.size != null ? fmtBytes(w.size) : null, "Space on disk"),
+    mcChip("grid", w.chunks != null ? `${w.chunks} chunks` : null, "Chunks loaded right now"), mcChip("body", w.entities != null ? `${w.entities} entities` : null, "Mobs, items and other entities loaded"),
+    w.difficulty ? mcChip("gauge", w.difficulty, "Difficulty") : null, w.created && w.kind === "custom" ? mcChip("sparkle", `made ${fmtAgo(w.created)}`) : null);
+  return h("div", { class: `mcw k-${w.kind}` }, sky, h("div", { class: "mcw-body" }, chips,
+    w.kind === "arena" ? mcArena(a, w) : null, mcAccess(a, w), mcAlways(w),
+    w.kind === "custom" ? h("div", { class: "hm-row", style: "justify-content:flex-end" }, h("button", { class: "btn sm danger", onclick: () => mcDeleteWorld(w) }, icon("trash"), "Delete world")) : null));
+}
+function mcAccess(a, w) {
+  const lobby = w.kind === "lobby";
+  const invite = lobby ? a.whitelist_on !== false : !!w.restricted;
+  const list = lobby ? (a.whitelist || []) : (w.allowed || []);
+  const set = async (inv) => {
+    if (inv === invite) return;
+    if (lobby) {
+      if (!inv && (await modal({ title: "Let anyone join the server?", body: "Anyone who can reach it (your home Wi-Fi or your Tailscale network) can join, not only listed players. Takes effect right away.", confirm: "Open it", danger: true })) == null) return;
+      appOp({ op: "whitelist", app: "minecraft", on: inv }, inv ? "Only listed players can join the server" : "Anyone on your network can join");
+    } else appOp({ op: "world_access", app: "minecraft", name: w.name, invite: inv }, inv ? `${w.title} is invite-only` : `${w.title} is open to everyone`);
   };
-  const del = async (w) => {
-    const v = await modal({ title: `Delete ${w.name}?`, body: `A copy goes to Backups › Apps › minecraft › deleted-worlds first, then it's removed from the server along with its web map. Type the world's name to confirm.`, input: "", confirm: "Delete", danger: true,
-      onOk: (v) => { if (v !== w.name) throw new Error(`Type ${w.name} to confirm`); } });
-    if (v != null) appOp({ op: "world_delete", app: a.id, name: w.name }, `${w.name} deleted (copy kept)`);
+  const seg = h("div", { class: "mc-seg", role: "group", "aria-label": "Who can enter" },
+    h("button", { class: invite ? "" : "on", "aria-pressed": String(!invite), onclick: () => set(false) }, lobby ? "Anyone" : "Everyone"),
+    h("button", { class: invite ? "on" : "", "aria-pressed": String(invite), onclick: () => set(true) }, icon("lock"), lobby ? "Whitelist" : "Invite-only"));
+  const inp = h("input", { class: "input sm", placeholder: lobby ? "Add a player to the whitelist" : "Invite a player", maxlength: 17 });
+  const add = () => {
+    const n = inp.value.trim();
+    if (!n) return;
+    (lobby ? appOp({ op: "whitelist_add", app: "minecraft", name: n }, `${n} can join the server`)
+      : appOp({ op: "world_allow", app: "minecraft", name: w.name, player: n }, `${n} can enter ${w.title}`)).then(() => { inp.value = ""; });
   };
-  const row = (w) => h("div", { class: "hm-row", style: "justify-content:space-between;gap:8px;padding:6px 0;border-top:1px solid var(--line)" },
-    h("div", { style: "min-width:0" }, h("b", {}, w.name), w.active ? h("span", { class: "hm-chip self", style: "margin-left:8px" }, icon("play"), "Playing") : null,
-      h("div", { class: "small muted" }, [MC_MODES[w.mode] || w.mode, w.hardcore ? "hardcore" : null, w.type && w.type !== "normal" ? MC_TYPES[w.type] : null, w.seed ? `seed ${w.seed}` : null,
-        w.new ? "being generated" : w.size != null ? fmtBytes(w.size) : null, w.played && !w.active ? `last played ${fmtAgo(w.played)}` : null].filter(Boolean).join(" · "))),
-    w.active ? null : h("div", { class: "hm-row", style: "flex:none;gap:6px" },
-      h("select", { class: "input", style: "width:auto", "aria-label": `Game mode for ${w.name}`, disabled: job.running, onchange: (e) => appOp({ op: "world_mode", app: a.id, name: w.name, mode: e.target.value }, `${w.name}: ${MC_MODES[e.target.value]}`) },
-        Object.entries(MC_MODES).map(([k, l]) => h("option", { value: k, selected: k === w.mode }, l))),
-      h("button", { class: "btn sm primary", disabled: job.running, onclick: () => switchTo(w) }, icon("play"), "Play"),
-      h("button", { class: "btn sm ghost icon", "aria-label": `Delete ${w.name}`, disabled: job.running, onclick: () => del(w) }, icon("trash"))));
-  return h("div", {}, h("b", { class: "small" }, "Worlds"),
-    job.running ? h("div", { class: "notice", style: "margin:6px 0" }, icon("refresh"), h("div", {}, job.msg || "Working…")) :
-      job.error ? h("div", { class: "notice warn", style: "margin:6px 0" }, icon("alert"), h("div", {}, "World change failed: " + job.error)) : null,
-    h("div", { style: "margin:4px 0 8px" }, ws.map(row)),
-    h("button", { class: "btn", disabled: job.running, onclick: () => mcNewWorld(a) }, icon("plus"), "New world"));
+  inp.addEventListener("keydown", (e) => { if (e.key === "Enter") add(); });
+  const remove = (n) => lobby ? appOp({ op: "whitelist_remove", app: "minecraft", name: n }, `${n} removed`)
+    : appOp({ op: "world_disallow", app: "minecraft", name: w.name, player: n }, `${n} can't enter ${w.title} now`);
+  const note = lobby ? (invite ? "Only these players can connect at all. Friends also need your Tailscale network." : "Anyone who can reach the server can join, then pick a world.")
+    : (invite ? "Only these players (and server ops) can go in; everyone else sees a lock on the gate." : "Anyone on the server can walk in from the lobby.");
+  return h("div", { class: "mcw-sec" },
+    h("div", { class: "mcw-sec-h" }, h("span", {}, lobby ? "Who can join the server" : "Who can enter"), seg),
+    invite ? h("div", { class: "mcw-list" },
+      h("div", { class: "hm-chips" }, list.length ? list.map((n) => h("span", { class: "hm-chip mc-pchip" }, mcHead(a.hub, n, null, 16), n,
+        h("button", { class: "x", "aria-label": `Remove ${n}`, onclick: () => remove(n) }, icon("x")))) : h("span", { class: "small muted" }, lobby ? "Nobody yet: add yourself first." : "Nobody invited yet.")),
+      h("div", { class: "hm-row" }, inp, h("button", { class: "btn sm", onclick: add }, icon("plus"), "Add"))) : null,
+    h("small", { class: "muted" }, note));
+}
+function mcAlways(w) {
+  if (w.kind === "lobby") return h("div", { class: "mcw-sec mcw-always" }, h("input", { type: "checkbox", class: "mc-toggle", checked: true, disabled: true, "aria-label": "Always loaded" }),
+    h("div", {}, h("b", {}, "Always loaded"), h("small", { class: "muted" }, "It's where everyone arrives, so it never sleeps.")));
+  const desc = { survival: "The chunks around spawn keep running with nobody online, so farms keep working. Also keeps the server running.",
+    arena: "Keeps the arena loaded between rounds.", custom: "The chunks around spawn keep running with nobody online." }[w.kind];
+  return h("label", { class: "mcw-sec mcw-always" },
+    h("input", { type: "checkbox", class: "mc-toggle", checked: !!w.alwaysOn, onchange: (e) => appOp({ op: "world_alwayson", app: "minecraft", name: w.name, on: e.target.checked },
+      e.target.checked ? `${w.title} stays on` : `${w.title} sleeps when it's empty`) }),
+    h("div", {}, h("b", {}, "Always on"), h("small", { class: "muted" }, w.alwaysOn ? desc : "Sleeps when nobody's in it.")));
+}
+function mcArena(a, w) {
+  const ar = a.hub.arena || {}, lv = ar.live, maps = a.hub.maps || [];
+  const phases = { waiting: ["Waiting for players", "idle"], building: ["Building the next map", "busy"], countdown: ["Picking kits", "busy"],
+    fight: [lv && lv.sudden ? "Sudden death" : "Fighting", lv && lv.sudden ? "sudden" : "live"], ending: ["Round over", "idle"] };
+  const ph = lv ? phases[lv.phase] || [lv.phase, "idle"] : ["Arena offline", "idle"];
+  const cur = lv ? maps.find((id) => (lv.map || "").toLowerCase().includes(id)) : null;
+  const pill = h("div", { class: "mc-pill " + ph[1] }, h("i"), h("b", {}, ph[0]),
+    lv && lv.phase !== "waiting" ? h("span", {}, ` · round ${lv.round} · ${lv.map}`) : null,
+    lv && (lv.phase === "fight" || lv.phase === "countdown") ? h("span", {}, ` · ${lv.alive.length} alive: ${lv.alive.join(", ")}`) : null);
+  const strip = maps.length ? h("div", { class: "mc-maps" }, maps.map((id) => h("button", { class: "mc-map" + (id === cur ? " cur" : ""), title: `Play ${MC_MAP_NAMES[id] || id} next`,
+    onclick: () => appOp({ op: "arena_map", app: "minecraft", map: id }, `${MC_MAP_NAMES[id] || id} is up next`) },
+    h("img", { src: `/api/admin/mc/mapimg?id=${id}`, alt: "", loading: "lazy" }), h("span", {}, MC_MAP_NAMES[id] || id), id === cur ? h("em", {}, "now") : null))) : null;
+  const top = ar.top || [];
+  const podium = top.length ? h("div", { class: "mc-podium" }, [1, 0, 2].map((i) => top[i]
+    ? h("div", { class: `mc-pod p${i + 1}` }, mcHead(a.hub, top[i].name, null, i === 0 ? 44 : 34), h("b", {}, top[i].name), h("small", {}, `${top[i].wins} win${top[i].wins === 1 ? "" : "s"}`), h("div", { class: "mc-step" }, `${i + 1}`))
+    : h("div", { class: `mc-pod p${i + 1} empty` }, h("div", { class: "mc-step" }, `${i + 1}`)))) : null;
+  const kdOf = (p) => p.deaths ? p.kills / p.deaths : p.kills;
+  const maxkd = Math.max(1, ...top.map(kdOf));
+  const table = top.length ? h("div", { class: "scroll" }, h("table", { class: "tbl mc-lb" },
+    h("tr", {}, ["", "Player", "Wins", "Losses", "K/D", "Kills", "Deaths", "Streak"].map((t) => h("th", {}, t))),
+    top.map((p, i) => h("tr", {}, h("td", { class: "muted" }, `${i + 1}`),
+      h("td", {}, h("span", { class: "hm-row", style: "gap:6px;flex-wrap:nowrap" }, mcHead(a.hub, p.name, null, 18), h("b", {}, p.name))),
+      h("td", {}, `${p.wins}`), h("td", {}, `${p.losses}`),
+      h("td", {}, h("div", { class: "mc-kd" }, h("i", { style: `width:${Math.round(kdOf(p) / maxkd * 100)}%` }), h("span", {}, kdOf(p).toFixed(2)))),
+      h("td", {}, `${p.kills}`), h("td", {}, `${p.deaths}`), h("td", {}, p.streak ? `🔥 ${p.streak}` : "0", h("small", { class: "muted" }, ` best ${p.best}`)))))) : h("p", { class: "small muted", style: "margin:0" }, "No rounds played yet.");
+  return h("div", { class: "mcw-sec mc-arena" }, pill,
+    strip ? h("div", { class: "mcw-sec-h" }, h("span", {}, "Maps"), h("small", { class: "muted" }, "click one to play it next")) : null, strip,
+    h("div", { class: "mcw-sec-h" }, h("span", {}, "Leaderboard"), h("small", { class: "muted" }, `${plural(ar.rounds || 0, "round")} played`)), podium, table);
 }
 async function mcNewWorld(a) {
-  const name = h("input", { class: "input", placeholder: "e.g. creative", maxlength: 32, pattern: "[A-Za-z0-9_\\-]+" });
+  const name = h("input", { class: "input", placeholder: "e.g. creative", maxlength: 32 });
+  const title = h("input", { class: "input", placeholder: "e.g. Creative Plots", maxlength: 32 });
   const seed = h("input", { class: "input", placeholder: "Random", maxlength: 64 });
-  const type = h("select", { class: "input" }, (a.world_types || Object.keys(MC_TYPES)).map((k) => h("option", { value: k }, MC_TYPES[k] || k)));
-  const mode = h("select", { class: "input" }, Object.entries(MC_MODES).map(([k, l]) => h("option", { value: k }, l)));
+  const type = h("select", { class: "input" }, (a.world_types || Object.keys(MC_TYPE_NAMES)).map((k) => h("option", { value: k }, MC_TYPE_NAMES[k] || k)));
+  const mode = h("select", { class: "input" }, Object.entries(MC_MODE_NAMES).map(([k, l]) => h("option", { value: k }, l)));
   const hard = h("input", { type: "checkbox" });
   const f = (l, el, hint) => h("label", { style: "display:grid;gap:4px" }, h("small", { class: "muted" }, l), el, hint ? h("small", { class: "muted" }, hint) : null);
   const body = h("div", { class: "grid", style: "gap:10px" },
-    h("p", { class: "small muted", style: "margin:0" }, "The server restarts into the new world (it takes a minute or two to generate). Your current world is kept, switch back any time."),
-    f("Name", name, "Letters, digits, - and _"), f("Seed", seed, "Optional: a number or any text"),
-    h("div", { class: "grid g2 tight" }, f("World type", type), f("Game mode", mode)),
+    h("p", { class: "small muted", style: "margin:0" }, "It's made right away, alongside the others: nobody gets kicked. Players reach it from the lobby's world menu, with a fresh inventory of its own."),
+    h("div", { class: "grid g2 tight" }, f("Name", name, "Letters, digits, - and _"), f("Shown as", title, "Optional")),
+    h("div", { class: "grid g2 tight" }, f("Type", type), f("Game mode", mode)),
+    f("Seed", seed, "Optional: a number or any text"),
     h("label", { class: "check" }, hard, h("b", {}, "Hardcore"), " — one life, hard difficulty"));
   setTimeout(() => name.focus(), 50);
-  const ok = await modal({ title: "New world", body, confirm: "Create and play", onOk: () => {
+  const ok = await modal({ title: "New world", body, confirm: "Create", onOk: () => {
     const n = name.value.trim();
     if (!/^[A-Za-z0-9_-]{1,32}$/.test(n)) throw new Error("Pick a name: letters, digits, - or _");
-    if ((a.worlds || []).some((w) => w.name.toLowerCase() === n.toLowerCase())) throw new Error(`There's already a world called ${n}`);
+    if ((a.hub.worlds || []).some((w) => w.name.toLowerCase() === n.toLowerCase())) throw new Error(`There's already a world called ${n}`);
   } });
   if (ok == null) return;
-  appOp({ op: "world_create", app: a.id, name: name.value.trim(), seed: seed.value.trim(), type: type.value, mode: mode.value, hardcore: hard.checked }, `Creating ${name.value.trim()}…`);
+  appOp({ op: "world_create", app: "minecraft", name: name.value.trim(), title: title.value.trim(), seed: seed.value.trim(), type: type.value, mode: mode.value, hardcore: hard.checked },
+    `${title.value.trim() || name.value.trim()} is ready`);
+}
+async function mcDeleteWorld(w) {
+  const v = await modal({ title: `Delete ${w.title}?`, body: `Anyone in it goes to the lobby, a copy goes to Backups › Apps › minecraft › deleted-worlds, then it's removed. Type ${w.name} to confirm.`,
+    input: "", confirm: "Delete", danger: true, onOk: (v) => { if (v !== w.name) throw new Error(`Type ${w.name} to confirm`); } });
+  if (v != null) appOp({ op: "world_delete", app: "minecraft", name: w.name }, `${w.title} deleted (copy kept)`);
 }
 // Minecraft console: one long-lived panel (kept across renders so the log's scroll and the
 // command box's focus survive the page's 15 s refresh), polled every 2 s while open.
