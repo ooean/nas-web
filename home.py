@@ -530,6 +530,21 @@ def mc_world_delete(name):
     return out
 
 
+
+ARENA_DIR = os.path.join(MC_DATA, "plugins", "ArenaPvP")
+
+
+def mc_arena():
+    """The PvP arena plugin's leaderboard and live round state (its own JSON files), or None."""
+    st = read_json_file(os.path.join(ARENA_DIR, "stats.json"), None)
+    live = read_json_file(os.path.join(ARENA_DIR, "live.json"), None)
+    if not st and not live:
+        return None
+    players = sorted((st or {}).get("players", {}).values(), key=lambda p: (-p.get("wins", 0), -(p.get("kills", 0) / max(1, p.get("deaths", 0)))))
+    fresh = live if live and time.time() - live.get("t", 0) < 30 and mc_level() == "PvP" else None
+    return {"rounds": (st or {}).get("rounds", 0), "live": fresh,
+            "top": [{k: p.get(k, 0) for k in ("name", "wins", "losses", "kills", "deaths", "streak", "best", "rounds")} for p in players[:10]]}
+
 def tailnet_host():
     """This Pi's name on the tailnet, e.g. pi5.example-tailnet.ts.net."""
     def get():
@@ -591,6 +606,7 @@ def apps_status(detail=False):
             it["worlds"] = mc_worlds()
             it["world_job"] = dict(MC_WORLD_JOB)
             it["world_types"] = list(MC_WORLD_TYPES)
+            it["arena"] = mc_arena()
         if key == "vaultwarden":
             it["signups"] = vault_signups()
         out.append(it)

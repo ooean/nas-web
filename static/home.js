@@ -380,10 +380,27 @@ function appCard(a) {
         h("div", { class: "small muted", style: "margin-left:26px" },
           a.always_on ? `The chunks around spawn (5 × 5) stay loaded${a.forceloaded ? ` · ${plural(a.forceloaded, "force-loaded chunk")} in all, counting ones you added with /forceload` : ""}. The server starts with the Pi and comes back if it stops or crashes.`
             : `With nobody online the world stands still: no chunks are loaded, so farms and furnaces stop${a.forceloaded ? ` (except ${plural(a.forceloaded, "chunk")} added with /forceload)` : ""}.`)),
+      mcArenaBlock(a),
       a.worlds ? mcWorldsBlock(a) : null,
       mcConsoleBlock(a)];
   }
   return h("div", { class: "card panel hm-appcard" }, head, h("div", { class: "grid", style: "gap:12px" }, body), h("div", { class: "hm-foot" }, bk, appCtl(a)));
+}
+// The PvP arena (plugin): what's happening now and the leaderboard.
+function mcArenaBlock(a) {
+  const ar = a.arena;
+  if (!ar || (!ar.live && !ar.top.length)) return null;
+  const lv = ar.live;
+  const phase = { waiting: "Waiting for players", building: "Building the next map", countdown: "Picking kits", fight: lv && lv.sudden ? "Sudden death!" : "Fighting", ending: "Round over" };
+  const now = lv ? h("div", { class: "small", style: "margin:4px 0 8px" }, h("b", {}, `Round ${lv.round}`), ` on ${lv.map} · `,
+    h("span", { style: lv.phase === "fight" ? "color:var(--crit)" : "" }, phase[lv.phase] || lv.phase),
+    lv.phase === "fight" || lv.phase === "countdown" ? ` · ${lv.alive.length} alive: ${lv.alive.join(", ")}` : lv.players.length ? ` · ${lv.players.join(", ")} online` : "") : null;
+  const kd = (p) => (p.deaths ? p.kills / p.deaths : p.kills).toFixed(2);
+  return h("div", {}, h("b", { class: "small" }, "PvP arena"), h("span", { class: "small muted" }, ` · ${plural(ar.rounds, "round")} played`), now,
+    ar.top.length ? h("div", { class: "scroll" }, h("table", { class: "tbl" },
+      h("tr", {}, ["#", "Player", "Wins", "Losses", "Kills", "Deaths", "K/D", "Streak", "Best"].map((t) => h("th", {}, t))),
+      ar.top.map((p, i) => h("tr", {}, h("td", {}, i === 0 && p.wins ? "🏆" : `${i + 1}`), h("td", {}, h("b", {}, p.name)), h("td", {}, `${p.wins}`), h("td", {}, `${p.losses}`),
+        h("td", {}, `${p.kills}`), h("td", {}, `${p.deaths}`), h("td", {}, kd(p)), h("td", {}, `${p.streak}`), h("td", {}, `${p.best}`))))) : null);
 }
 // Minecraft worlds: which one the server plays, switching between them, making new ones.
 const MC_TYPES = { normal: "Default", flat: "Superflat", large_biomes: "Large biomes", amplified: "Amplified" };
