@@ -167,6 +167,9 @@ DEFAULT_SETTINGS = {
     # apps kept running no matter what (app -> True): restart policy "always", and a check every
     # minute starts the container again if it isn't running
     "always_on": {},
+    # Minecraft phone alerts (from the Hub plugin's events): someone joins / arena highlights;
+    # "ignore": players whose joins don't alert (usually yourself)
+    "mc_alerts": {"joins": True, "highlights": True, "ignore": []},
 }
 
 

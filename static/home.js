@@ -391,7 +391,23 @@ function mcTop(a) {
       tps != null ? h("span", { class: "mc-tps " + (tps >= 19 ? "ok" : tps >= 15 ? "meh" : "bad"), title: `Server ticks per second (20 is perfect) · ${hub.mspt} ms of work per tick` }, h("i"), `${tps.toFixed(1)} TPS`) : null,
       mc.version ? h("span", { class: "mc-ver" }, mc.version) : null),
     h("div", { class: "grid g2 tight" }, a.address ? urlRow("Join over Tailscale", a.address) : null, a.lan_address ? urlRow("Join at home", a.lan_address) : null),
-    a.map ? h("div", { class: "hm-row" }, urlRow("World map", a.map), h("a", { class: "btn", href: a.map, target: "_blank", rel: "noopener" }, "Open map", icon("ext"))) : null);
+    a.map ? h("div", { class: "hm-row" }, urlRow("World map", a.map), h("a", { class: "btn", href: a.map, target: "_blank", rel: "noopener" }, "Open map", icon("ext"))) : null,
+    a.mc_alerts ? mcAlerts(a) : null);
+}
+// Phone alerts from the server: someone joins, arena highlights (rank-ups, records, duels).
+function mcAlerts(a) {
+  const c = a.mc_alerts, ig = c.ignore || [];
+  const set = (patch, msg) => appOp(Object.assign({ op: "mc_alerts", app: "minecraft" }, patch), msg);
+  const inp = h("input", { class: "input sm", placeholder: "Player", maxlength: 17, style: "width:120px" });
+  const add = () => { const n = inp.value.trim(); if (n && !ig.includes(n)) set({ ignore: [...ig, n] }, `No join alerts for ${n}`); };
+  inp.addEventListener("keydown", (e) => { if (e.key === "Enter") add(); });
+  return h("div", { class: "mc-alerts" }, h("span", { class: "mc-alerts-h" }, icon("bell"), "Phone alerts"),
+    h("label", { class: "check" }, h("input", { type: "checkbox", checked: !!c.joins, onchange: (e) => set({ joins: e.target.checked }, e.target.checked ? "You'll hear when someone joins" : "No join alerts") }), "Someone joins"),
+    h("label", { class: "check" }, h("input", { type: "checkbox", checked: !!c.highlights, onchange: (e) => set({ highlights: e.target.checked }, e.target.checked ? "Arena highlights on" : "Arena highlights off") }),
+      h("span", { title: "Rank-ups, a new leader, kill-streak and parkour records, duel results" }, "Arena highlights")),
+    c.joins ? h("span", { class: "mc-alerts-ig" }, h("small", { class: "muted" }, "not for"), ig.map((n) => h("span", { class: "hm-chip mc-pchip" }, mcHead(a.hub, n, null, 14), n,
+      h("button", { class: "x", "aria-label": `Alert for ${n} again`, onclick: () => set({ ignore: ig.filter((x) => x !== n) }, `Join alerts for ${n} again`) }, icon("x")))), inp,
+      h("button", { class: "btn sm ghost", onclick: add }, icon("plus"))) : null);
 }
 // The tile's banner is that world's sky right now: day, dusk, night or dawn, the sun or moon on
 // its arc, rain when it's raining.
@@ -437,7 +453,7 @@ function mcWorldTile(a, w) {
     mcChip("grid", w.chunks != null ? `${w.chunks} chunks` : null, "Chunks loaded right now"), mcChip("body", w.entities != null ? `${w.entities} entities` : null, "Mobs, items and other entities loaded"),
     w.difficulty ? mcChip("gauge", w.difficulty, "Difficulty") : null, w.created && w.kind === "custom" ? mcChip("sparkle", `made ${fmtAgo(w.created)}`) : null);
   return h("div", { class: `mcw k-${w.kind}` }, sky, h("div", { class: "mcw-body" }, chips,
-    w.kind === "arena" ? mcArena(a, w) : null, mcAccess(a, w), mcAlways(w),
+    w.kind === "arena" ? mcArena(a, w) : null, w.kind === "lobby" ? mcParkour(a) : null, mcAccess(a, w), mcAlways(w),
     w.kind === "custom" ? h("div", { class: "hm-row", style: "justify-content:flex-end" }, h("button", { class: "btn sm danger", onclick: () => mcDeleteWorld(w) }, icon("trash"), "Delete world")) : null));
 }
 function mcAccess(a, w) {
@@ -499,20 +515,45 @@ function mcArena(a, w) {
     m.id === cur ? h("em", {}, "now") : m.crumble ? h("em", { class: "crumble" }, "crumbles") : null))) : null;
   const top = ar.top || [];
   const podium = top.length ? h("div", { class: "mc-podium" }, [1, 0, 2].map((i) => top[i]
-    ? h("div", { class: `mc-pod p${i + 1}` }, mcHead(a.hub, top[i].name, null, i === 0 ? 44 : 34), h("b", {}, top[i].name), h("small", {}, `${top[i].wins} win${top[i].wins === 1 ? "" : "s"}`), h("div", { class: "mc-step" }, `${i + 1}`))
+    ? h("div", { class: `mc-pod p${i + 1}` }, mcHead(a.hub, top[i].name, null, i === 0 ? 44 : 34), h("b", {}, top[i].name), mcRank(top[i].rank || "Unranked"), h("small", {}, `${top[i].wins} win${top[i].wins === 1 ? "" : "s"}`), h("div", { class: "mc-step" }, `${i + 1}`))
     : h("div", { class: `mc-pod p${i + 1} empty` }, h("div", { class: "mc-step" }, `${i + 1}`)))) : null;
   const kdOf = (p) => p.deaths ? p.kills / p.deaths : p.kills;
   const maxkd = Math.max(1, ...top.map(kdOf));
   const table = top.length ? h("div", { class: "scroll" }, h("table", { class: "tbl mc-lb" },
-    h("tr", {}, ["", "Player", "Wins", "Losses", "K/D", "Kills", "Deaths", "Streak"].map((t) => h("th", {}, t))),
+    h("tr", {}, ["", "Player", "Rank", "Wins", "Losses", "K/D", "Kills", "Deaths", "Streak", "Duels"].map((t) => h("th", {}, t))),
     top.map((p, i) => h("tr", {}, h("td", { class: "muted" }, `${i + 1}`),
       h("td", {}, h("span", { class: "hm-row", style: "gap:6px;flex-wrap:nowrap" }, mcHead(a.hub, p.name, null, 18), h("b", {}, p.name))),
-      h("td", {}, `${p.wins}`), h("td", {}, `${p.losses}`),
+      h("td", {}, mcRank(p.rank || "Unranked")), h("td", {}, `${p.wins}`), h("td", {}, `${p.losses}`),
       h("td", {}, h("div", { class: "mc-kd" }, h("i", { style: `width:${Math.round(kdOf(p) / maxkd * 100)}%` }), h("span", {}, kdOf(p).toFixed(2)))),
-      h("td", {}, `${p.kills}`), h("td", {}, `${p.deaths}`), h("td", {}, p.streak ? `🔥 ${p.streak}` : "0", h("small", { class: "muted" }, ` best ${p.best}`)))))) : h("p", { class: "small muted", style: "margin:0" }, "No rounds played yet.");
-  return h("div", { class: "mcw-sec mc-arena" }, pill,
+      h("td", {}, `${p.kills}`), h("td", {}, `${p.deaths}`), h("td", {}, p.streak ? `🔥 ${p.streak}` : "0", h("small", { class: "muted" }, ` best ${p.best}`)),
+      h("td", {}, `${p.duelWins || 0}–${p.duelLosses || 0}`))))) : h("p", { class: "small muted", style: "margin:0" }, "No rounds played yet.");
+  const duel = ar.duel ? h("div", { class: "mc-pill duel" }, h("i"), h("b", {}, "Duel"), h("span", {}, ` · ${(ar.duel.duelists || []).join(" vs ")} · ${ar.duel.map} · ${ar.duel.phase === "fight" ? "fighting" : ar.duel.phase}`)) : null;
+  return h("div", { class: "mcw-sec mc-arena" }, pill, duel,
     strip ? h("div", { class: "mcw-sec-h" }, h("span", {}, "Maps"), h("small", { class: "muted" }, "click one to play it next")) : null, strip,
-    h("div", { class: "mcw-sec-h" }, h("span", {}, "Leaderboard"), h("small", { class: "muted" }, `${plural(ar.rounds || 0, "round")} played`)), podium, table);
+    h("div", { class: "mcw-sec-h" }, h("span", {}, "Leaderboard"), h("small", { class: "muted" }, `${plural(ar.rounds || 0, "round")} played`)), podium, table,
+    mcKits(ar.kits || {}));
+}
+const MC_RANK_COLORS = { Unranked: "#8a8a8a", Bronze: "#cd7f32", Silver: "#a9b3bd", Gold: "#d4a106", Platinum: "#4fc3c3", Diamond: "#29b6d8", Netherite: "#7d5b78" };
+function mcRank(rank) { return h("span", { class: "mc-rank", style: `--rc:${MC_RANK_COLORS[rank] || "#888"}`, title: rank }, rank === "Unranked" ? "◇" : "◆", h("small", {}, rank)); }
+const MC_KITS = [["knight", "Knight", "#d4a106"], ["archer", "Archer", "#3fa34d"], ["tank", "Tank", "#29a3c4"], ["mace", "Mace", "#c060c0"], ["crystal", "Crystal", "#7a3fb0"]];
+// Which kit wins: win rate (of the rounds it was played in) and K/D, to spot one that needs a nerf.
+function mcKits(kits) {
+  const rows = MC_KITS.map(([id, name, col]) => [name, col, kits[id] || { rounds: 0, wins: 0, kills: 0, deaths: 0 }]).filter((r) => r[2].rounds > 0);
+  if (!rows.length) return null;
+  return h("div", { class: "mc-kits" }, h("div", { class: "mcw-sec-h" }, h("span", {}, "Kits"), h("small", { class: "muted" }, "win rate per round played · K/D")),
+    rows.map(([name, col, k]) => {
+      const wr = k.rounds ? k.wins / k.rounds : 0, kd = k.deaths ? k.kills / k.deaths : k.kills;
+      return h("div", { class: "mc-kit" }, h("b", { style: `color:${col}` }, name),
+        h("div", { class: "mc-kit-bar", title: `${k.wins} wins in ${k.rounds} rounds` }, h("i", { style: `width:${Math.round(wr * 100)}%;background:${col}` }), h("span", {}, `${Math.round(wr * 100)}%`)),
+        h("small", { class: "muted" }, `K/D ${kd.toFixed(2)} · ${plural(k.rounds, "round")}`));
+    }));
+}
+function mcParkour(a) {
+  const pk = ((a.hub.arena || {}).parkour) || [];
+  return h("div", { class: "mcw-sec" }, h("div", { class: "mcw-sec-h" }, h("span", {}, "Parkour"), h("small", { class: "muted" }, "best times · the gold plate by the plaza")),
+    pk.length ? h("div", { class: "mc-pk" }, pk.map((p, i) => h("div", { class: "mc-pk-row" }, h("span", { class: "muted" }, `${i + 1}`), mcHead(a.hub, p.name, null, 18), h("b", {}, p.name),
+      h("span", { class: "grow" }), h("span", { class: "mc-pk-t" }, `${(p.ms / 1000).toFixed(2)} s`))))
+      : h("p", { class: "small muted", style: "margin:0" }, "Nobody's finished the course yet."));
 }
 async function mcNewWorld(a) {
   const name = h("input", { class: "input", placeholder: "e.g. creative", maxlength: 32 });

@@ -381,6 +381,7 @@ def mc_hub():
             if k in l:
                 w[k] = l[k]
         worlds.append(w)
+    worlds = [w for w in worlds if w["kind"] != "duel"]
     worlds.sort(key=lambda w: (KIND_ORDER.get(w["kind"], 9), w.get("created") or 0))
     players = (live or {}).get("players", [])
     skins = read_json_file(MC_SKINS_FILE, {})
@@ -462,8 +463,78 @@ def mc_arena():
         return None
     players = sorted((st or {}).get("players", {}).values(), key=lambda p: (-p.get("wins", 0), -(p.get("kills", 0) / max(1, p.get("deaths", 0)))))
     fresh = live if live and time.time() - live.get("t", 0) < 30 else None
-    return {"rounds": (st or {}).get("rounds", 0), "live": fresh,
-            "top": [{k: p.get(k, 0) for k in ("name", "wins", "losses", "kills", "deaths", "streak", "best", "rounds")} for p in players[:10]]}
+    duel = read_json_file(os.path.join(HUB_DIR, "duel.json"), None)
+    duel = duel if duel and time.time() - duel.get("t", 0) < 30 and duel.get("duelists") else None
+    pk = sorted((p for p in (st or {}).get("players", {}).values() if p.get("parkourMs")), key=lambda p: p["parkourMs"])
+    return {"rounds": (st or {}).get("rounds", 0), "live": fresh, "duel": duel,
+            "top": [dict({k: p.get(k, 0) for k in ("name", "wins", "losses", "kills", "deaths", "streak", "best", "rounds", "killStreak",
+                                                   "bestKillStreak", "duelWins", "duelLosses")}, rank=mc_rank(p.get("wins", 0))) for p in players[:10]],
+            "kits": (st or {}).get("kits", {}),
+            "parkour": [{"name": p["name"], "ms": p["parkourMs"]} for p in pk[:5]]}
+
+
+MC_RANKS = ((100, "Netherite"), (60, "Diamond"), (30, "Platinum"), (15, "Gold"), (5, "Silver"), (1, "Bronze"), (0, "Unranked"))
+
+
+def mc_rank(wins):
+    return next(r for at, r in MC_RANKS if wins >= at)
+
+
+# ------------------------------------------------------------------ Minecraft phone alerts
+# The Hub plugin appends notable moments to plugins/Hub/events.jsonl; this turns the new ones into
+# alerts (ntfy / e-mail, whatever the Alerts settings use).
+MC_EVENTS = os.path.join(HUB_DIR, "events.jsonl")
+
+
+def mc_event_text(e):
+    n = e.get("name", "?")
+    return {
+        "join": (f"{n} joined Minecraft", f"{e.get('online', 1)} online now"),
+        "rankup": (f"{n} reached {e.get('rank')}", f"PvP arena · {e.get('wins')} wins"),
+        "lead": (f"{n} took the lead in the arena", f"{e.get('wins')} wins, the most of anyone"),
+        "streak": (f"{n} set a kill-streak record", f"{e.get('n')} kills in a row") if e.get("record") else None,
+        "duel": (f"{e.get('winner')} beat {e.get('loser')} in a duel", f"on {e.get('map')}"),
+        "parkour": (f"{n} set the parkour record", f"{e.get('ms', 0) / 1000:.2f} s"),
+    }.get(e.get("type"))
+
+
+def mc_events_loop():
+    pos, ino = None, None
+    last_join = {}
+    while True:
+        try:
+            st = os.stat(MC_EVENTS)
+            if pos is None or st.st_ino != ino or st.st_size < pos:
+                # first look (or the file was rotated): start at the end, nothing old gets sent
+                pos = st.st_size if pos is None or st.st_ino == ino else 0
+                ino = st.st_ino
+            if st.st_size > pos:
+                with open(MC_EVENTS, "rb") as f:
+                    f.seek(pos)
+                    chunk = f.read()
+                pos += len(chunk)
+                cfg = SETTINGS["mc_alerts"]
+                for line in chunk.decode(errors="replace").splitlines():
+                    try:
+                        e = json.loads(line)
+                    except ValueError:
+                        continue
+                    kind = e.get("type")
+                    if kind == "join":
+                        n = e.get("name", "")
+                        if not cfg.get("joins") or n.lower() in {x.lower() for x in cfg.get("ignore", [])} or time.time() - last_join.get(n, 0) < 1200:
+                            continue
+                        last_join[n] = time.time()
+                    elif not cfg.get("highlights"):
+                        continue
+                    text = mc_event_text(e)
+                    if text:
+                        send_alert(*text, "ok", tags="video_game")
+        except FileNotFoundError:
+            pos, ino = 0, None
+        except Exception as e:  # noqa
+            print(f"[nas-web] minecraft events: {e}", flush=True)
+        time.sleep(15)
 
 def tailnet_host():
     """This Pi's name on the tailnet, e.g. pi5.example-tailnet.ts.net."""
@@ -518,6 +589,7 @@ def apps_status(detail=False):
                     it["whitelist"] = None
         if key == "minecraft" and detail:
             it["hub"] = mc_hub()
+            it["mc_alerts"] = SETTINGS["mc_alerts"]
             it["world_types"] = list(MC_WORLD_TYPES)
         if key == "vaultwarden":
             it["signups"] = vault_signups()
@@ -858,6 +930,15 @@ class HomeHandler:
                 log(self.user, self.ip, "minecraft-whitelist", f"{op[10:]} {name}")
                 if "not exist" in msg.lower() or "couldn't" in msg.lower():
                     return self.err(400, msg)
+            elif op == "mc_alerts" and app == "minecraft":
+                cfg = SETTINGS["mc_alerts"]
+                for k in ("joins", "highlights"):
+                    if k in d:
+                        cfg[k] = bool(d[k])
+                if "ignore" in d:
+                    names = [str(n).strip() for n in (d.get("ignore") or []) if MC_NAME.fullmatch(str(n).strip())]
+                    cfg["ignore"] = names[:20]
+                save_settings()
             elif op == "arena_map" and app == "minecraft":
                 mid = str(d.get("map") or "")
                 if not re.fullmatch(r"[a-z0-9_-]{1,32}", mid):

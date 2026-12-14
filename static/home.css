@@ -259,3 +259,23 @@ input.mc-toggle[type=checkbox]:focus-visible { outline: 2px solid var(--accent);
 .mc-kd i { position: absolute; inset: 0 auto 0 0; background: color-mix(in srgb, var(--series-2) 35%, transparent); }
 .mc-kd span { position: relative; font-size: 12px; padding-left: 6px; line-height: 18px; font-variant-numeric: tabular-nums; }
 @media (prefers-reduced-motion: reduce) { .mcw-sky.storm::before, .mcw-sky.thunder, .mc-pill i { animation: none; } }
+
+/* ---------------------------------------------------------------- ranks, kits, parkour, alerts */
+.mc-rank { display: inline-flex; align-items: center; gap: 4px; color: var(--rc); font-weight: 700; font-size: 12px; }
+.mc-rank small { font-size: 11.5px; font-weight: 600; }
+.mc-pod .mc-rank small { display: none; }
+.mc-pill.duel { background: #fff3d6; } .mc-pill.duel i { background: #d4a106; animation: mc-pulse 1.2s ease-in-out infinite; }
+:root[data-theme="dark"] .mc-pill.duel { background: #3a2f12; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .mc-pill.duel { background: #3a2f12; } }
+.mc-kits { display: grid; gap: 6px; }
+.mc-kit { display: grid; grid-template-columns: 64px 1fr auto; align-items: center; gap: 10px; font-size: 12.5px; }
+.mc-kit-bar { position: relative; height: 18px; border-radius: 6px; background: var(--surface-2); overflow: hidden; }
+.mc-kit-bar i { position: absolute; inset: 0 auto 0 0; opacity: .45; }
+.mc-kit-bar span { position: relative; padding-left: 8px; font-size: 12px; font-weight: 600; line-height: 18px; font-variant-numeric: tabular-nums; }
+.mc-pk { display: grid; gap: 4px; }
+.mc-pk-row { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.mc-pk-t { font-variant-numeric: tabular-nums; font-weight: 600; color: #2a7fb8; }
+.mc-alerts { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; padding: 8px 12px; border-radius: 10px; background: var(--surface-2); font-size: 13px; }
+.mc-alerts-h { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; }
+.mc-alerts-h svg { width: 15px; height: 15px; }
+.mc-alerts-ig { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
